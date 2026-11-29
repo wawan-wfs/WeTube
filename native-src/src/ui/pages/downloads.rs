@@ -34,12 +34,13 @@ impl Render for DownloadsPage {
         let interrupted = crate::downloads::interrupted_count(cx);
         let journal_blocked = crate::downloads::history_blocked(cx);
         let filter = self.filter;
+        let paused=crate::downloads::dispatch_paused(cx);
         // Project only the visible page while holding the list lock. Release it
         // before building widgets or calling any other download-global helper.
-        let (active,done,failed,total_jobs,matches,page_jobs)={
+        let (active,waiting,transferring,done,failed,total_jobs,matches,page_jobs)={
             let jobs=jobs_handle.lock();
-            let (mut active,mut done,mut failed)=(0usize,0usize,0usize);
-            for j in jobs.iter(){match &j.status{JobStatus::Queued|JobStatus::Running=>active+=1,JobStatus::Done(_)=>done+=1,_=>failed+=1}}
+            let (mut waiting,mut transferring,mut done,mut failed)=(0usize,0usize,0usize,0usize);
+            for j in jobs.iter(){match &j.status{JobStatus::Queued=>waiting+=1,JobStatus::Running=>transferring+=1,JobStatus::Done(_)=>done+=1,_=>failed+=1}}
             let visible=jobs.iter().filter(|j|{
                 let category=match &j.status{JobStatus::Queued|JobStatus::Running=>1,JobStatus::Done(_)=>2,_=>3};
                 (filter==0||filter==category)&&(query.is_empty()||j.video.title.to_lowercase().contains(&query)||j.video.channel_name.to_lowercase().contains(&query))
@@ -48,7 +49,7 @@ impl Render for DownloadsPage {
             let page=crate::wetube_workspace::queue_page(matches,None,Some(self.page),100);
             self.page=page.page;
             let page_jobs:Vec<_>=if self.oldest_first{visible.skip(page.range.start).take(page.range.len()).cloned().collect()}else{visible.rev().skip(page.range.start).take(page.range.len()).cloned().collect()};
-            (active,done,failed,jobs.len(),matches,page_jobs)
+            (waiting+transferring,waiting,transferring,done,failed,jobs.len(),matches,page_jobs)
         };
         let mut shown = 0;
         let mut list = div().flex().flex_col().gap_3();
@@ -57,7 +58,7 @@ impl Render for DownloadsPage {
             let id = j.id;
             let vid = j.video.id.clone();
             let (status, color): (String, Hsla) = match &j.status {
-                JobStatus::Queued => ("Queued".into(), p.text2),
+                JobStatus::Queued => (if paused {"Waiting · queue paused".into()} else {"Waiting for download slot".into()}, p.text2),
                 JobStatus::Running => (if j.detail.is_empty() { "Starting…".into() } else { j.detail.clone() }, p.text2),
                 JobStatus::Done(path) => (format!("Saved to {path}"), rgb(0x2ba640).into()),
                 JobStatus::Failed(e) => (format!("Failed: {e}"), rgb(0xff4e45).into()),
@@ -174,7 +175,8 @@ impl Render for DownloadsPage {
                         if ytdlp { "yt-dlp (all qualities, SponsorBlock chapters)" } else { "built-in (combined 360p/720p or audio only — install yt-dlp for more)" }
                     )))
                     .child(div().flex().flex_col().gap_3().p_4().rounded_xl().border_1().border_color(p.border).bg(p.surface)
-                        .child(div().flex().flex_wrap().gap_3().child(workspace_metric("Active",active.to_string(),cx)).child(workspace_metric("Completed",done.to_string(),cx)).child(workspace_metric("Needs attention",failed.to_string(),cx)).child(workspace_metric("Interrupted",interrupted.to_string(),cx)))
+                        .child(div().flex().flex_wrap().gap_3().child(workspace_metric("Transferring",format!("{transferring}/3"),cx)).child(workspace_metric("Waiting",waiting.to_string(),cx)).child(workspace_metric("Completed",done.to_string(),cx)).child(workspace_metric("Needs attention",failed.to_string(),cx)).child(workspace_metric("Interrupted",interrupted.to_string(),cx)))
+                        .child(div().flex().flex_wrap().items_center().gap_2().child(pill("download-dispatch",Some(if paused{"play"}else{"pause"}),if paused{"Resume queue"}else{"Pause queue"},cx).on_click(|_,_,cx|crate::downloads::toggle_dispatch(cx))).child(div().text_xs().text_color(p.text2).child(if paused{"Queue paused for this session; current transfers continue."}else{"Up to three concurrent transfers. Waiting jobs use no worker thread."})))
                         .child(gpui_kit::component::input::Input::new(&self.search).appearance(false).cleanable(true))
                         .child(filters.child(chip("download-sort",if self.oldest_first{"Oldest first"}else{"Newest first"},self.oldest_first,cx).on_click(cx.listener(|this,_,_,cx|{this.oldest_first^=true;this.page=0;cx.notify();}))))
                         .when(journal_blocked, |d| d.child(div().p_3().rounded_lg().bg(p.surface2).border_1().border_color(p.border)

@@ -39,6 +39,7 @@ pub struct Downloads {
     ticking: bool,
     history_loaded: bool,
     history_blocked: bool,
+    dispatch_paused: bool,
 }
 
 impl Global for Downloads {}
@@ -79,7 +80,7 @@ pub fn start_many(videos: Vec<VideoItem>, cx: &mut App) {
         start(v, None, cx);
     }
     if n > 1 {
-        toast(cx, format!("Downloading {n} videos"));
+        toast(cx, format!("Submitted {n} download requests; check Downloads for accepted jobs"));
     }
 }
 
@@ -126,7 +127,7 @@ pub fn start(video: VideoItem, format: Option<String>, cx: &mut App) {
     // without yt-dlp only 360p (one combined stream) or audio can be saved
     if fmt != "audio" && fmt != "single" && streams::ytdlp_path().is_none() {
         if YTDLP_FETCHING.load(Ordering::SeqCst) {
-            PENDING.lock().push((video, Some(fmt)));
+            defer_tool(&PENDING_YTDLP,video,fmt,cx);
             return;
         }
         let v2 = video.clone();
@@ -137,8 +138,7 @@ pub fn start(video: VideoItem, format: Option<String>, cx: &mut App) {
                 (
                     format!("Get yt-dlp ({YTDLP_SIZE})").into(),
                     Arc::new(move |_, cx: &mut App| {
-                        PENDING.lock().push((video.clone(), Some(fmt.clone())));
-                        fetch_ytdlp(cx);
+                        if defer_tool(&PENDING_YTDLP,video.clone(),fmt.clone(),cx){fetch_ytdlp(cx);}
                     }),
                 ),
                 ("Download 360p".into(), Arc::new(move |_, cx: &mut App| start(v2.clone(), Some("single".into()), cx))),
@@ -150,7 +150,7 @@ pub fn start(video: VideoItem, format: Option<String>, cx: &mut App) {
     if fmt != "audio" && fmt != "single" && streams::ytdlp_path().is_some() && ffmpeg_path().is_none() {
         if FFMPEG_FETCHING.load(Ordering::SeqCst) {
             // queued behind the FFmpeg download
-            PENDING.lock().push((video, Some(fmt)));
+            defer_tool(&PENDING_FFMPEG,video,fmt,cx);
             return;
         }
         let v2 = video.clone();
@@ -161,8 +161,7 @@ pub fn start(video: VideoItem, format: Option<String>, cx: &mut App) {
                 (
                     format!("Get FFmpeg ({FFMPEG_SIZE})").into(),
                     Arc::new(move |_, cx: &mut App| {
-                        PENDING.lock().push((video.clone(), Some(fmt.clone())));
-                        fetch_ffmpeg(cx);
+                        if defer_tool(&PENDING_FFMPEG,video.clone(),fmt.clone(),cx){fetch_ffmpeg(cx);}
                     }),
                 ),
                 ("Download 360p".into(), Arc::new(move |_, cx: &mut App| start(v2.clone(), Some("single".into()), cx))),
@@ -196,114 +195,97 @@ pub fn start(video: VideoItem, format: Option<String>, cx: &mut App) {
         }
     }
     toast(cx, format!("Downloading “{}”", video.title));
-    spawn_job(job, jobs);
+    dispatch_ready(cx);
     ensure_ticking(cx);
 }
 
-fn spawn_job(job: Job, jobs: Arc<Mutex<Vec<Job>>>) {
-    let jid = job.id;
-    let cancel = job.cancel.clone();
-    let jobs2 = jobs.clone();
-    std::thread::spawn(move || {
-        let update = |f: &dyn Fn(&mut Job)| {
-            if let Some(j) = jobs2.lock().iter_mut().find(|j| j.id == jid && j.durable_id==job.durable_id) {
-                f(j);
-            }
+fn next_ready(jobs:&[Job])->Option<u64>{
+    use crate::wetube_scheduler::{State,next_ready};
+    next_ready(jobs.iter().map(|j|(j.id,match j.status {
+        JobStatus::Running=>State::Running,
+        JobStatus::Queued if !j.cancel.load(Ordering::SeqCst)=>State::Waiting,
+        _=>State::Ineligible,
+    })))
+}
+fn claim_download_slot(jobs:&mut [Job],id:u64)->bool{
+    if next_ready(jobs)!=Some(id){return false;}
+    let Some(j)=jobs.iter_mut().find(|j|j.id==id)else{return false;};
+    j.status=JobStatus::Running;true
+}
+/// Called only on the UI thread. Persist admission before creating a worker.
+fn dispatch_ready(cx:&mut App){
+    let d=cx.default_global::<Downloads>();
+    if d.history_blocked||d.dispatch_paused{return;}
+    let jobs=d.jobs.clone();
+    for _ in 0..crate::wetube_scheduler::LIMIT {
+        let admitted={
+            let mut list=jobs.lock();
+            let Some(id)=next_ready(&list)else{break;};
+            if !claim_download_slot(&mut list,id){break;}
+            let Some(j)=list.iter_mut().find(|j|j.id==id)else{break;};
+            if !persist_job(j){j.status=JobStatus::Failed("Could not persist running state; transfer not started".into());None}else{Some(j.clone())}
         };
-        // at most 3 downloads at a time; the rest wait their turn
-        loop {
-            if cancel.load(Ordering::SeqCst) {
-                let mut list=jobs2.lock();
-                if let Some(j)=list.iter_mut().find(|j|j.id==jid&&j.durable_id==job.durable_id) {
-                    j.status=JobStatus::Cancelled;
-                    if !persist_job(j){eprintln!("WeTube download journal: cancellation write failed");}
-                }
-                return;
-            }
-            {
-                let mut list=jobs2.lock();
-                if claim_download_slot(&mut list,jid) {
-                    let Some(j)=list.iter_mut().find(|j|j.id==jid&&j.durable_id==job.durable_id)else{return;};
-                    if !persist_job(j) {
-                        j.status=JobStatus::Failed("Could not persist running state; transfer not started".into());
-                        return;
-                    }
-                    break;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(400));
-        }
-        let res = run_job(&job, &cancel, &|p, detail| {
-            update(&|j| {
-                if p.is_finite() { j.progress = p.clamp(0.0, 1.0); }
-                j.detail = detail.chars().filter(|c| !c.is_control()).take(240).collect();
-            })
-        });
-        // Update memory and durable row under the same lock; the UI cannot
-        // retry/remove this entry between the terminal transition and commit.
-        let mut list=jobs2.lock();
-        if let Some(j)=list.iter_mut().find(|j|j.id==jid&&j.durable_id==job.durable_id) {
-            match res {
-                Ok(path)=>{j.status=JobStatus::Done(path);j.progress=1.0;}
-                Err(_) if cancel.load(Ordering::SeqCst)=>j.status=JobStatus::Cancelled,
-                Err(e)=>j.status=JobStatus::Failed(e.to_string()),
-            }
-            if !persist_job(j) {
-                j.status=JobStatus::Failed("Could not persist terminal state; Retry reconciles any published file".into());
-                eprintln!("WeTube download journal: terminal state write failed");
+        let Some(job)=admitted else{continue;};
+        let id=job.id;let durable=job.durable_id.clone();
+        if spawn_job(job,jobs.clone()).is_err(){
+            let mut list=jobs.lock();
+            if let Some(j)=list.iter_mut().find(|j|j.id==id&&j.durable_id==durable){
+                j.status=JobStatus::Failed("Could not create download worker".into());
+                if !persist_job(j){eprintln!("WeTube download journal: worker creation failure write failed");}
             }
         }
-    });
-}
-
-/// Atomic FIFO admission while holding the job-list lock.
-fn claim_download_slot(jobs: &mut [Job], id: u64) -> bool {
-    if jobs.iter().filter(|j| j.status == JobStatus::Running).count() >= 3 { return false; }
-    let Some(next) = jobs.iter_mut().filter(|j| j.status == JobStatus::Queued && !j.cancel.load(Ordering::SeqCst)).min_by_key(|j| j.id) else { return false };
-    if next.id != id { return false; }
-    next.status = JobStatus::Running;
-    true
-}
-pub fn retry(id: u64, cx: &mut App) {
-    if history_blocked(cx) { toast(cx, "Download journal is unreadable"); return; }
-    let jobs = cx.default_global::<Downloads>().jobs.clone();
-    let prepared = (|| -> anyhow::Result<Job> {
-        let mut list = jobs.lock();
-        let i = list.iter().position(|j| j.id == id && matches!(j.status, JobStatus::Failed(_) | JobStatus::Cancelled))
-            .ok_or_else(|| anyhow::anyhow!("Job is not retryable"))?;
-        let old = list[i].clone();
-        anyhow::ensure!(list.iter().filter(|j| matches!(j.status,JobStatus::Queued|JobStatus::Running)).count()<500,"Download queue is full");
-        anyhow::ensure!(!list.iter().any(|j| j.id!=id && j.video.id==old.video.id && j.format==old.format && matches!(j.status,JobStatus::Queued|JobStatus::Running)),"This video and format is already active");
-        anyhow::ensure!(FORMATS.iter().any(|(k,_)| *k==old.format.as_str()) || old.format=="single","Unsupported download format");
-        let mut job=old.clone();
-        if job.directory.is_empty() { job.directory=store::settings_snapshot().download_dir.clone(); }
-        anyhow::ensure!(!job.directory.is_empty(),"Choose a download folder in Settings");
-        job.status=JobStatus::Queued;
-        job.progress=0.0; job.detail.clear(); job.cancel=Arc::new(AtomicBool::new(false));
-        list[i]=job.clone();
-        if !persist_job(&job) { list[i]=old; anyhow::bail!("Could not persist retry"); }
-        Ok(job)
-    })();
-    match prepared {
-        Ok(job)=>{ spawn_job(job,jobs); ensure_ticking(cx); cx.refresh_windows(); }
-        Err(e)=>toast(cx,e.to_string()),
     }
 }
-/// Explicit clean retry: use a new durable identity, leaving old partial data
-/// untouched for user recovery or manual cleanup. Never delete unknown files.
-pub fn restart(id:u64,cx:&mut App) {
-    if history_blocked(cx) {toast(cx,"Download journal is unreadable");return;}
-    let jobs=cx.default_global::<Downloads>().jobs.clone();
-    let ok={
+pub fn dispatch_paused(cx:&App)->bool{cx.try_global::<Downloads>().is_some_and(|d|d.dispatch_paused)}
+pub fn toggle_dispatch(cx:&mut App){
+    let d=cx.default_global::<Downloads>();d.dispatch_paused=!d.dispatch_paused;
+    if !d.dispatch_paused{dispatch_ready(cx);ensure_ticking(cx);}
+    cx.refresh_windows();
+}
+fn spawn_job(job:Job,jobs:Arc<Mutex<Vec<Job>>>)->std::io::Result<()> {
+    let jid=job.id;
+    std::thread::Builder::new().name(format!("wetube-download-{jid}")).spawn(move||{
+        let cancel=job.cancel.clone();
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||run_job(&job,&cancel,&|p,detail|{
+            if let Some(j)=jobs.lock().iter_mut().find(|j|j.id==jid&&j.durable_id==job.durable_id){
+                if p.is_finite(){j.progress=p.clamp(0.,1.);}
+                j.detail=detail.chars().filter(|c|!c.is_control()).take(240).collect();
+            }
+        })));
         let mut list=jobs.lock();
-        if let Some(i)=list.iter().position(|j|j.id==id && matches!(j.status,JobStatus::Failed(_)|JobStatus::Cancelled)) {
-            let old=list[i].durable_id.clone();
-            list[i].durable_id=new_durable_id();
-            if serde_json::to_string(&saved_job(&list[i])).ok().is_some_and(|raw|store::replace_download_identity(&old,&list[i].durable_id,&raw).is_ok()) {true}
-            else {list[i].durable_id=old;false}
-        }else{false}
-    };
-    if ok { retry(id,cx); }else{toast(cx,"Could not persist clean retry");}
+        if let Some(j)=list.iter_mut().find(|j|j.id==jid&&j.durable_id==job.durable_id){
+            match result{
+                Ok(Ok(path))=>{j.status=JobStatus::Done(path);j.progress=1.;},
+                Ok(Err(_)) if cancel.load(Ordering::SeqCst)=>j.status=JobStatus::Cancelled,
+                Ok(Err(e))=>j.status=JobStatus::Failed(e.to_string()),
+                Err(_)=>j.status=JobStatus::Failed("Download worker interrupted; retry to reconcile partial data".into()),
+            }
+            if !persist_job(j){j.status=JobStatus::Failed("Could not persist terminal state; Retry reconciles any published file".into());eprintln!("WeTube download journal: terminal state write failed");}
+        }
+    }).map(|_|())
+}
+pub fn retry(id:u64,cx:&mut App){prepare_retry(id,false,cx);}
+/// Rotate the identity and persist queued state atomically for a clean retry.
+pub fn restart(id:u64,cx:&mut App){prepare_retry(id,true,cx);}
+fn prepare_retry(id:u64,clean:bool,cx:&mut App){
+    if history_blocked(cx){toast(cx,"Download journal is unreadable");return;}
+    let jobs=cx.default_global::<Downloads>().jobs.clone();
+    let prepared=(||->anyhow::Result<()> {
+        let mut list=jobs.lock();
+        let i=list.iter().position(|j|j.id==id&&matches!(j.status,JobStatus::Failed(_)|JobStatus::Cancelled)).ok_or_else(||anyhow::anyhow!("Job is not retryable"))?;
+        let old=&list[i];
+        anyhow::ensure!(list.iter().filter(|j|matches!(j.status,JobStatus::Queued|JobStatus::Running)).count()<500,"Download queue is full");
+        anyhow::ensure!(!list.iter().any(|j|j.id!=id&&j.video.id==old.video.id&&j.format==old.format&&matches!(j.status,JobStatus::Queued|JobStatus::Running)),"This video and format is already active");
+        anyhow::ensure!(FORMATS.iter().any(|(k,_)|*k==old.format.as_str())||old.format=="single","Unsupported download format");
+        let mut job=old.clone();
+        if job.directory.is_empty(){job.directory=store::settings_snapshot().download_dir.clone();}
+        anyhow::ensure!(!job.directory.is_empty(),"Choose a download folder in Settings");
+        job.status=JobStatus::Queued;job.progress=0.;job.detail.clear();job.cancel=Arc::new(AtomicBool::new(false));
+        if clean{job.durable_id=new_durable_id();store::replace_download_identity(&old.durable_id,&job.durable_id,&serde_json::to_string(&saved_job(&job))?)?;}
+        else{anyhow::ensure!(persist_job(&job),"Could not persist retry");}
+        list[i]=job;Ok(())
+    })();
+    match prepared{Ok(())=>{dispatch_ready(cx);ensure_ticking(cx);cx.refresh_windows();},Err(e)=>toast(cx,e.to_string())}
 }
 /// Remove only the native partial owned by a terminal job, with explicit consent.
 /// yt-dlp staging may contain merge outputs; never recursively delete them.
@@ -373,9 +355,10 @@ fn ensure_ticking(cx: &mut App) {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             let active = cx
                 .update(|cx| {
+                    dispatch_ready(cx);
                     cx.refresh_windows();
                     let d = cx.default_global::<Downloads>();
-                    let active = d.jobs.lock().iter().any(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running));
+                    let active = d.jobs.lock().iter().any(|j| j.status==JobStatus::Running || (!d.dispatch_paused && j.status==JobStatus::Queued));
                     if !active {
                         d.ticking = false;
                     }
@@ -609,10 +592,17 @@ fn native_download(job: &Job, dir: &std::path::Path, cancel: &AtomicBool, progre
     crate::wetube_publish::publish(job,dir,&partial,&path,cancel)
 }
 
-pub fn cancel(id: u64, cx: &mut App) {
-    if let Some(j) = cx.default_global::<Downloads>().jobs.lock().iter().find(|j| j.id == id) {
-        j.cancel.store(true, Ordering::SeqCst);
-    }
+pub fn cancel(id:u64,cx:&mut App){
+    let jobs=cx.default_global::<Downloads>().jobs.clone();
+    let failed={let mut list=jobs.lock();
+        if let Some(j)=list.iter_mut().find(|j|j.id==id){match j.status{
+            JobStatus::Queued=>{j.cancel.store(true,Ordering::SeqCst);j.status=JobStatus::Cancelled;
+                if !persist_job(j){j.status=JobStatus::Failed("Cancellation not persisted; recovery will require explicit retry".into());true}else{false}},
+            JobStatus::Running=>{j.cancel.store(true,Ordering::SeqCst);false},_=>false,
+        }}else{false}
+    };
+    if failed{toast(cx,"Could not persist cancellation; transfer was not started");}
+    dispatch_ready(cx);cx.refresh_windows();
 }
 
 pub fn open_external(id: &str, cx: &mut App) {
@@ -1055,7 +1045,17 @@ mod journal_tests {
 // ── FFmpeg (joins separate video and audio streams) ──
 
 static FFMPEG_FETCHING: AtomicBool = AtomicBool::new(false);
-static PENDING: Mutex<Vec<(VideoItem, Option<String>)>> = Mutex::new(Vec::new());
+// Keep tool-specific waitlists separate: completing one tool must never drain
+// requests awaiting the other. Nothing here starts automatically after restart.
+static PENDING_YTDLP:Mutex<Vec<(VideoItem,Option<String>)>>=Mutex::new(Vec::new());
+static PENDING_FFMPEG:Mutex<Vec<(VideoItem,Option<String>)>>=Mutex::new(Vec::new());
+fn defer_tool(wait:&Mutex<Vec<(VideoItem,Option<String>)>>,video:VideoItem,format:String,cx:&mut App)->bool{
+    let mut pending=wait.lock();
+    if !crate::wetube_scheduler::may_defer(pending.iter().map(|(v,f)|(v.id.as_str(),f.as_deref().unwrap_or(""))),&video.id,&format){
+        drop(pending);toast(cx,"Media tool waitlist is full or this video/format is already waiting");return false;
+    }
+    pending.push((video,Some(format)));true
+}
 
 /// yt-dlp's FFmpeg builds: (repository, release, file). The Linux one is static,
 /// so it runs on any distribution.
@@ -1230,7 +1230,7 @@ pub fn fetch_ffmpeg(cx: &mut App) {
         TOOLS_GEN.fetch_add(1, Ordering::SeqCst);
         let _ = cx.update(|cx| {
             cx.refresh_windows();
-            let pending: Vec<_> = std::mem::take(&mut *PENDING.lock());
+            let pending: Vec<_> = std::mem::take(&mut *PENDING_FFMPEG.lock());
             match res {
                 Ok(()) => {
                     toast(cx, "FFmpeg is ready");
@@ -1238,7 +1238,7 @@ pub fn fetch_ffmpeg(cx: &mut App) {
                         start(v, f, cx);
                     }
                 }
-                Err(e) => toast(cx, format!("FFmpeg download failed: {e}")),
+                Err(e) => toast(cx, format!("FFmpeg download failed: {e}. {} waiting requests were not started; submit them again after setup succeeds.",pending.len())),
             }
         });
     })
@@ -1284,7 +1284,7 @@ pub fn fetch_ytdlp(cx: &mut App) {
         TOOLS_GEN.fetch_add(1, Ordering::SeqCst);
         let _ = cx.update(|cx| {
             cx.refresh_windows();
-            let pending: Vec<_> = std::mem::take(&mut *PENDING.lock());
+            let pending: Vec<_> = std::mem::take(&mut *PENDING_YTDLP.lock());
             match res {
                 Ok(()) => {
                     toast(cx, "yt-dlp is ready");
@@ -1292,7 +1292,7 @@ pub fn fetch_ytdlp(cx: &mut App) {
                         start(v, f, cx);
                     }
                 }
-                Err(e) => toast(cx, format!("yt-dlp download failed: {e}")),
+                Err(e) => toast(cx, format!("yt-dlp download failed: {e}. {} waiting requests were not started; submit them again after setup succeeds.",pending.len())),
             }
         });
     })

@@ -346,6 +346,9 @@ mod resume_http_tests {
                     Err(e)=>panic!("fixture accept: {e}"),
                 }
             };
+            // accept() may inherit the listener's nonblocking mode on Windows.
+            // The request parser below requires a blocking stream with deadlines.
+            sock.set_nonblocking(false).unwrap();
             sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             sock.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut headers=String::new();

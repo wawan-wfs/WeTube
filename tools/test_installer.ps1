@@ -37,7 +37,7 @@ function Assert-RegisteredLocation {
     $location = (Get-ItemProperty -LiteralPath $reg -Name InstallLocation).InstallLocation
     if ([IO.Path]::GetFullPath($location).TrimEnd([char]92) -ne [IO.Path]::GetFullPath($app).TrimEnd([char]92)) { throw "Wrong registered install location: $location" }
 }
-function Run-Rejected($path, $name) {
+function Run-Rejected($path, $name, $expected) {
     $log = Join-Path $evidence $name
     $p = Start-Process -FilePath $setup.FullName -ArgumentList @('/SP-','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR=' + (Quote $path)),('/LOG=' + (Quote $log))) -PassThru
     if (!$p.WaitForExit(90000)) {
@@ -47,12 +47,31 @@ function Run-Rejected($path, $name) {
     if ($p.ExitCode -eq 0) { throw "Unsafe destination unexpectedly accepted: $path" }
     if (Test-Path -LiteralPath (Join-Path $path 'wetube.exe')) { throw 'Rejected destination contains installed executable' }
     if (!(Test-Path -LiteralPath $log -PathType Leaf)) { throw 'Missing destination rejection log' }
+    if (!(Select-String -LiteralPath $log -SimpleMatch ("WeTube: destination rejected: " + $expected) -Quiet)) { throw "Destination rejection reason was not observed: $expected" }
     Assert-Retained
 }
 try {
     # Negative test for a direct installation into the shared parent.
-    Run-Rejected $suite 'reject-parent.log'
+    Run-Rejected $suite 'reject-parent.log' 'Select the WeTube Desktop child folder'
     if (Test-Path -LiteralPath $reg) { throw 'Rejected installation registered an application' }
+    # A syntactically valid path through a junction must still be rejected.
+    # The empty target makes this different from a nonempty-folder rejection.
+    $junctionRoot = Join-Path $env:RUNNER_TEMP ('wetube-junction-' + [Guid]::NewGuid().ToString('N'))
+    $target = Join-Path $sibling 'EmptyJunctionTarget'
+    New-Item -ItemType Directory -Path $junctionRoot,$target -Force | Out-Null
+    $junction = Join-Path $junctionRoot 'WFS Project'
+    try {
+        New-Item -ItemType Junction -Path $junction -Target $target -ErrorAction Stop | Out-Null
+        if (-not ((Get-Item -LiteralPath $junction -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Junction fixture was not a reparse point' }
+        Run-Rejected (Join-Path $junction 'WeTube Desktop') 'reject-junction.log' 'WeTube cannot install through a junction or symbolic link.'
+        if (@(Get-ChildItem -LiteralPath $target -Force).Count -ne 0) { throw 'Junction target was modified' }
+        if (Test-Path -LiteralPath $reg) { throw 'Rejected junction installation registered an application' }
+    } finally {
+        # Never recursively traverse the junction during fixture cleanup.
+        if (Test-Path -LiteralPath $junction) { [IO.Directory]::Delete($junction,$false) }
+        if (Test-Path -LiteralPath $junctionRoot) { [IO.Directory]::Delete($junctionRoot,$false) }
+        if (Test-Path -LiteralPath $target) { [IO.Directory]::Delete($target,$false) }
+    }
     # No /DIR: assert actual Inno default. Explicitly exercise the optional desktop task.
     Run-Wait $setup.FullName @('/SP-','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=desktopicon',('/LOG=' + (Quote (Join-Path $evidence 'install.log')))) 600
     $exe = Join-Path $app 'wetube.exe'
@@ -76,10 +95,10 @@ try {
     $desktopLink = $shell.CreateShortcut($desktopShortcut)
     $removeLink = $shell.CreateShortcut($uninstallShortcut)
     if ($programLink.TargetPath -ne $exe -or $programLink.WorkingDirectory -ne $app -or $desktopLink.TargetPath -ne $exe -or $removeLink.TargetPath -ne (Join-Path $app 'unins000.exe')) { throw 'Shortcut target/working directory mismatch' }
-    @{status='PASS'; install_path=$app; start_menu=$group; registered_location_verified=$true; parent_rejected=$true; shortcut_targets_verified=$true; sibling_preserved=$true; profile_preserved=$true} | ConvertTo-Json | Set-Content (Join-Path $evidence 'install-layout.json')
+    @{status='PASS'; install_path=$app; start_menu=$group; registered_location_verified=$true; parent_rejected=$true; junction_rejected=$true; shortcut_targets_verified=$true; sibling_preserved=$true; profile_preserved=$true} | ConvertTo-Json | Set-Content (Join-Path $evidence 'install-layout.json')
     # A second copy with the same AppId must be rejected before writing.
     $other = Join-Path $env:RUNNER_TEMP ('wetube-relocate-' + [Guid]::NewGuid().ToString('N') + '\WFS Project\WeTube Desktop')
-    Run-Rejected $other 'reject-relocation.log'
+    Run-Rejected $other 'reject-relocation.log' 'WeTube is already installed elsewhere.'
     Assert-RegisteredLocation
     # Actual same-folder reinstall: reuse the exact verified runtime.
     $upgradeLog = Join-Path $evidence 'upgrade.log'

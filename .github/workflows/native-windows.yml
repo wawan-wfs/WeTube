@@ -170,7 +170,7 @@ jobs:
           $uninstall = Get-Content installer-evidence/uninstall.json -Raw | ConvertFrom-Json
           if ($uninstall.app_binaries_removed -ne $true -or $uninstall.sibling_preserved -ne $true -or $uninstall.profile_preserved -ne $true -or $uninstall.shortcuts_removed -ne $true) { throw 'Uninstall evidence incomplete' }
           $layout = Get-Content installer-evidence/install-layout.json -Raw | ConvertFrom-Json
-          if ($layout.registered_location_verified -ne $true -or $layout.parent_rejected -ne $true -or $layout.shortcut_targets_verified -ne $true -or $layout.sibling_preserved -ne $true -or $layout.profile_preserved -ne $true) { throw 'WFS Project installation layout evidence incomplete' }
+          if ($layout.registered_location_verified -ne $true -or $layout.parent_rejected -ne $true -or $layout.junction_rejected -ne $true -or $layout.shortcut_targets_verified -ne $true -or $layout.sibling_preserved -ne $true -or $layout.profile_preserved -ne $true) { throw 'WFS Project installation layout evidence incomplete' }
           $upgrade = Get-Content installer-evidence/upgrade.json -Raw | ConvertFrom-Json
           if ($upgrade.in_place -ne $true -or $upgrade.relocation_rejected -ne $true -or $upgrade.runtime_reused -ne $true -or $upgrade.registered_location_verified -ne $true -or $upgrade.profile_preserved -ne $true -or $upgrade.sibling_preserved -ne $true) { throw 'Upgrade evidence incomplete' }
           Write-Host 'Offline installer acceptance: all eight reports PASS. Online playback and clean GPU acceptance are separate gates.'

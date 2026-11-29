@@ -27,6 +27,16 @@ pub fn export_collection_archive(only:Option<i64>,cx:&mut App){
         }
     }).detach();
 }
+/// Validate an archive without creating collections or contacting a provider.
+pub fn inspect_collection_archive(cx:&mut App){
+    let rx=cx.prompt_for_paths(PathPromptOptions{files:true,directories:false,multiple:false,prompt:Some("Inspect playlist archive".into())});
+    cx.spawn(async move|cx|{
+        if let Ok(Ok(Some(paths)))=rx.await{if let Some(path)=paths.into_iter().next(){
+            let result=blocking(move||{let bytes=crate::wetube_collection_archive::read(&path)?;crate::wetube_collection_archive::inspect(&bytes)}).await;
+            let _=cx.update(|cx|match result{Ok(r)=>toast(cx,format!("Archive valid: {} playlists · {} videos. Nothing imported.",r.playlists,r.videos)),Err(e)=>toast(cx,format!("Archive validation failed: {e}"))});
+        }}
+    }).detach();
+}
 /// Explicit restore makes copies and never changes the existing collection.
 pub fn restore_collection_archive(window:&mut Window,cx:&mut App){
     confirm("Restore playlist archive?","Choose a WeTube playlist archive to create new local playlists. Existing collections and account settings stay unchanged. The archive contains private viewing interests; keep it somewhere safe.","Choose archive",window,cx,|_,cx|{
@@ -494,6 +504,7 @@ impl Render for LibraryPage {
                         .child(div().text_sm().text_color(p.text2).child("Move your local playlists between devices without exporting account settings or credentials."))
                         .child(div().flex().flex_wrap().gap_2()
                             .child(pill("lib-export-archive",Some("download"),"Export playlist archive",cx).on_click(|_,_,cx|export_collection_archive(None,cx)))
+                            .child(pill("lib-inspect-archive",Some("search"),"Inspect archive",cx).on_click(|_,_,cx|inspect_collection_archive(cx)))
                             .child(pill("lib-restore-archive",Some("upload"),"Restore archive",cx).on_click(|_,window,cx|restore_collection_archive(window,cx))))
                         .child(div().text_xs().text_color(p.text2).child("Unencrypted JSON · 16 MiB maximum · up to 50,000 video entries · restores create copies")))
                     .child(div().flex().items_center().gap_2().child(icon("search").size_4().text_color(p.text2)).child(Input::new(&self.filter).appearance(false).cleanable(true)))

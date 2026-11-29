@@ -62,6 +62,27 @@ const
   ArchiveSHA = '273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452';
   DllSHA = '88504ee5560942a955405e99dfb5971368e4cf851321f36565bf2a667271db1b';
 
+{ Reject reparse points in the destination and existing ancestors. }
+function GetFileAttributesW(lpFileName: String): LongWord;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function SafePath(const Path: String): Boolean;
+var
+  Current, Parent: String;
+  Attr: LongWord;
+begin
+  Result := False;
+  Current := RemoveBackslashUnlessRoot(ExpandFileName(Path));
+  while Current <> '' do begin
+    Attr := GetFileAttributesW(Current);
+    if (Attr <> $FFFFFFFF) and ((Attr and $400) <> 0) then Exit;
+    Parent := ExtractFileDir(Current);
+    if (Parent = '') or (CompareText(Current, Parent) = 0) then Break;
+    Current := Parent;
+  end;
+  Result := True;
+end;
+
 function NormalizeDir(const Dir: String): String;
 begin
   Result := RemoveBackslashUnlessRoot(ExpandFileName(Dir));
@@ -92,6 +113,14 @@ var
 begin
   Result := '';
   Dest := NormalizeDir(WizardDirValue);
+  if not SafePath(Dest) or not SafePath(Dest + '\wetube.exe') or
+     not SafePath(Dest + '\libmpv-2.dll') or not SafePath(Dest + '\licenses') or
+     not SafePath(Dest + '\licenses\runtime-notice.txt') or
+     not SafePath(Dest + '\UPSTREAM-LICENSE.txt') or
+     not SafePath(Dest + '\unins000.exe') or not SafePath(Dest + '\unins000.dat') then begin
+    Result := 'WeTube cannot install through a junction or symbolic link. Choose an ordinary dedicated folder.';
+    Exit;
+  end;
   if (CompareText(ExtractFileName(Dest), 'WFS Project') = 0) or
      (CompareText(Dest, ExtractFileDrive(Dest) + '\') = 0) then begin
     Result := 'Select the WeTube Desktop child folder, never the shared WFS Project folder or a drive root.';

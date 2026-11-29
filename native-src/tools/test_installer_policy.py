@@ -52,6 +52,15 @@ class InstallationContract(unittest.TestCase):
                 self.assertRegex(line, r'DestDir: "\{app\}(?:\\licenses)?"')
         self.assertIn('d = base.join("WeTubeDesktopNative")', (ROOT/'src/store.rs').read_text())
 
+    def test_reparse_points_checked_before_registry_or_runtime(self):
+        self.assertIn("GetFileAttributesW@kernel32.dll stdcall", CODE)
+        self.assertIn("(Attr and $400) <> 0", CODE)
+        self.assertIn("Parent := ExtractFileDir(Current)", CODE)
+        policy = CODE.split('function DestinationError()', 1)[1]
+        self.assertLess(policy.index('not SafePath(Dest)'), policy.index('RegKeyExists(HKCU, UninstallKey)'))
+        for target in (r"\wetube.exe", r"\libmpv-2.dll", r"\licenses", r"\unins000.exe", r"\unins000.dat"):
+            self.assertIn("SafePath(Dest + '" + target + "')", CODE)
+
     def test_shortcut_and_optional_launch(self):
         self.assertIn(r'{group}\WeTube Desktop', ISS)
         self.assertIn(r'{group}\Uninstall WeTube Desktop', ISS)

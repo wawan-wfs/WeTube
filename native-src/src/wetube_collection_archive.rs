@@ -337,6 +337,17 @@ mod tests {
         )
         .unwrap();
     }
+    #[test]
+    fn inspect_archive_is_read_only_and_checks_exact_payload() {
+        let c=fixture();
+        let (raw,expected)=snapshot(&c,None).unwrap();
+        let before: i64=c.query_row("SELECT COUNT(*) FROM playlists",[],|r|r.get(0)).unwrap();
+        assert_eq!(inspect(&raw).unwrap(),expected);
+        let mut corrupted=raw.clone();corrupted.push(b'x');
+        assert!(inspect(&corrupted).is_err());
+        let after:i64=c.query_row("SELECT COUNT(*) FROM playlists",[],|r|r.get(0)).unwrap();
+        assert_eq!(before,after);
+    }
     fn fixture() -> Connection {
         let c = db();
         c.execute_batch("INSERT INTO playlists VALUES(1,'Local',1,1,'private-account');INSERT INTO playlists VALUES(2,'Empty',2,0,NULL);").unwrap();

@@ -1122,6 +1122,7 @@ impl SettingsPage {
                     }), cx))
                     .child(row("Playlist archive", "Export a portable playlist-only archive without credentials or settings. Restore creates new local collections.", div().flex().flex_wrap().gap_2()
                         .child(pill("data-archive-export",Some("download"),"Export",cx).on_click(|_,_,cx|crate::ui::pages::library::export_collection_archive(None,cx)))
+                        .child(pill("data-archive-inspect",Some("search"),"Inspect",cx).on_click(|_,_,cx|crate::ui::pages::library::inspect_collection_archive(cx)))
                         .child(pill("data-archive-restore",Some("upload"),"Restore",cx).on_click(|_,window,cx|crate::ui::pages::library::restore_collection_archive(window,cx))),cx))
                     .child(row("Export full backup", "", export_button("exp-all", "wetube-native-backup.json", ExportKind::Backup, cx), cx))
                     .child(row("Export subscriptions (NewPipe JSON)", "", export_button("exp-np", "subscriptions.json", ExportKind::Subs, cx), cx))

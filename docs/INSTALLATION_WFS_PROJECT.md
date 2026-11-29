@@ -15,3 +15,6 @@ Use Installed Apps or WFS Project > WeTube Desktop > Uninstall WeTube Desktop. O
 
 ## Evidence and scope
 The Windows job installs without /DIR override, verifies registry location and shortcut targets, rejects the parent and relocation, performs an actual same-folder reinstall and checks runtime reuse, then runs the existing renderer/motion/GUI/branding gates and verifies that uninstall preserves sibling and profile markers. Linux source-contract and Rust typechecks do not prove Inno Setup execution. No automatic release/deployment. Online provider access and clean Windows Vulkan remain separate acceptance.
+
+## Directory redirection protection
+The next installer rejects a destination, existing ancestor, or known managed file that is a Windows reparse point (junction or symbolic link). Choose a regular local directory instead; redirected enterprise profile paths may need an ordinary supported custom destination. Windows acceptance also requires a real junction fixture and matching rejection log. This check is defense in depth, not a guarantee against concurrent filesystem mutations.

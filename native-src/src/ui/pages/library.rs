@@ -16,6 +16,30 @@ pub fn import_links(cx:&mut App){
     }).detach();
 }
 
+/// Export a single local playlist or the full local collection to a new file.
+pub fn export_collection_archive(only:Option<i64>,cx:&mut App){
+    let dir=dirs::document_dir().unwrap_or_else(std::env::temp_dir);
+    let rx=cx.prompt_for_new_path(&dir,Some("wetube-playlists.json"));
+    cx.spawn(async move|cx|{
+        if let Ok(Ok(Some(path)))=rx.await{
+            let result=blocking(move||store::export_local_collections(&path,only)).await;
+            let _=cx.update(|cx|match result{Ok(r)=>toast(cx,format!("Archived {} playlists · {} videos",r.playlists,r.videos)),Err(e)=>toast(cx,format!("Archive failed: {e}"))});
+        }
+    }).detach();
+}
+/// Explicit restore makes copies and never changes the existing collection.
+pub fn restore_collection_archive(window:&mut Window,cx:&mut App){
+    confirm("Restore playlist archive?","Choose a WeTube playlist archive to create new local playlists. Existing collections and account settings stay unchanged. The archive contains private viewing interests; keep it somewhere safe.","Choose archive",window,cx,|_,cx|{
+        let rx=cx.prompt_for_paths(PathPromptOptions{files:true,directories:false,multiple:false,prompt:Some("Restore playlist archive".into())});
+        cx.spawn(async move|cx|{
+            if let Ok(Ok(Some(paths)))=rx.await{if let Some(path)=paths.into_iter().next(){
+                let result=blocking(move||{let bytes=crate::wetube_collection_archive::read(&path)?;store::restore_local_collections(&bytes)}).await;
+                let _=cx.update(|cx|{match result{Ok(r)=>toast(cx,format!("Restored {} local playlists · {} videos",r.playlists,r.videos)),Err(e)=>toast(cx,format!("Restore failed: {e}"))}crate::ui::app::refresh_all_pages(cx);});
+            }}
+        }).detach();
+    });
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum HistTab {
     Account,
@@ -465,6 +489,13 @@ impl Render for LibraryPage {
                         .child(pill("lib-new-playlist", Some("plus"), "New playlist", cx).on_click(|_, window, cx| {
                             prompt_text("New playlist", "Playlist name", window, cx, |name, _, cx| { store::playlist_create(&name); cx.refresh_windows(); });
                         })))
+                    .child(div().flex().flex_col().gap_2().p_4().rounded_xl().border_1().border_color(p.border).bg(p.surface2)
+                        .child(section_title("Collection vault",cx))
+                        .child(div().text_sm().text_color(p.text2).child("Move your local playlists between devices without exporting account settings or credentials."))
+                        .child(div().flex().flex_wrap().gap_2()
+                            .child(pill("lib-export-archive",Some("download"),"Export playlist archive",cx).on_click(|_,_,cx|export_collection_archive(None,cx)))
+                            .child(pill("lib-restore-archive",Some("upload"),"Restore archive",cx).on_click(|_,window,cx|restore_collection_archive(window,cx))))
+                        .child(div().text_xs().text_color(p.text2).child("Unencrypted JSON · 16 MiB maximum · up to 50,000 video entries · restores create copies")))
                     .child(div().flex().items_center().gap_2().child(icon("search").size_4().text_color(p.text2)).child(Input::new(&self.filter).appearance(false).cleanable(true)))
                     .child(div().text_xs().text_color(p.text2).child(format!("{count} matching · {playlist_count} local playlists")))
                     .child(div().flex().flex_col().gap_2().p_3().rounded_lg().bg(p.surface2)

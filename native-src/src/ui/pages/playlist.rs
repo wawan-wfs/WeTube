@@ -313,6 +313,15 @@ impl Render for PlaylistPage {
                     cx.spawn(async move|cx|{let result=blocking(move||store::duplicate_local_playlist(id)).await;
                         let _=cx.update(|cx|{match result{Ok(r)=>toast(cx,format!("Duplicated {} videos to a new local playlist",r.added)),Err(e)=>toast(cx,format!("Duplicate failed: {e}"))}cx.refresh_windows();});}).detach();
                 }))))
+            .when_some(local_id,|d,id|d.child(div().flex().flex_col().gap_2().p_3().rounded_lg().bg(p.surface2)
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Collection tools"))
+                .child(pill("pl-export-archive",Some("download"),"Export this playlist",cx).on_click(move|_,_,cx|crate::ui::pages::library::export_collection_archive(Some(id),cx)))
+                .child(pill("pl-hydrate-local",Some("refresh-cw"),"Fill titles from local history",cx).on_click(cx.listener(move|_,_,_,cx|{
+                    cx.spawn(async move|this,cx|{let result=blocking(move||store::hydrate_local_playlist(id)).await;
+                        let _=this.update(cx,|this,cx|{match result{Ok(n)=>{this.reload_local();toast(cx,format!("Updated {n} placeholder videos from local history"));},Err(e)=>toast(cx,format!("Metadata update failed: {e}"))}cx.notify();});
+                    }).detach();
+                })))
+                .child(div().text_xs().text_color(p.text2).child("Only missing titles are updated; no provider requests."))))
             .when_some(self.description.clone().filter(|d| !d.is_empty()), |d, desc| d.child(div().text_xs().text_color(p.text2).child(desc)));
 
         let list: AnyElement = match &self.videos {

@@ -1313,6 +1313,8 @@ impl WatchPage {
         let plc2 = pl.clone();
         let plc3 = pl.clone();
         let save = pl.clone();
+        let window_save = pl.clone();let copy = pl.clone();let trim = pl.clone();
+        let active_token=pos.and_then(|i|pl.read(cx).queue.token(i));
         Some(
             div()
                 .flex()
@@ -1363,6 +1365,17 @@ impl WatchPage {
                         let result = { let p = save.read(cx); crate::wetube_occurrence::save(&p.queue, p.queue_pos) };
                         match result { Ok(()) => toast(cx, "Queue saved locally"), Err(e) => toast(cx, e.to_string()) }
                     })))
+                .child(div().flex().flex_wrap().gap_2().px_3().py_2().border_b_1().border_color(p.border)
+                    .child(pill("queue-copy-all",Some("copy"),"Copy queue links",cx).on_click(move|_,_,cx|{let result=copy.read(cx).queue.link_text();match result{Ok(s)=>copy_to_clipboard(s,cx),Err(e)=>toast(cx,e.to_string())}}))
+                    .when(len>200&&active_token.is_some(),|d|d.child(pill("queue-save-window",Some("list-video"),"Save 200 around current",cx).on_click(move|_,_,cx|{
+                        let result={let p=window_save.read(cx);crate::wetube_occurrence::save_window(&p.queue,p.queue_pos)};
+                        match result{Ok(n)=>toast(cx,format!("Saved {n} queue entries around the current item; other entries remain in the live queue")),Err(e)=>toast(cx,e.to_string())}
+                    })))
+                    .when_some(active_token.filter(|_|pos.is_some_and(|i|i+1<len)),|d,token|d.child(pill("queue-trim-upcoming",Some("trash-2"),"Remove upcoming",cx).on_click(move|_,window,cx|{
+                        let handle=trim.clone();crate::ui::app::confirm("Remove upcoming queue items?","Keep the current and previous items. This does not delete media or a saved queue.","Remove upcoming",window,cx,move|_,cx|{
+                            handle.update(cx,|p,cx|match p.queue.trim_upcoming(p.queue_pos,token){Some(n)=>{p.checkpoint_recovery();toast(cx,format!("Removed {n} upcoming items"));cx.notify();},None=>toast(cx,"Active queue item changed; try again")});
+                        });
+                    }))))
                 .child(div().flex().flex_wrap().gap_2().p_2().bg(p.surface2)
                     .child(div().text_xs().text_color(p.text2).child(format!("Page {} of {} · items {}–{}",page.page+1,page.pages,page.range.start+1,page.range.end)))
                     .when(page.page>0,|d|d.child(pill("queue-prev",Some("chevron-left"),"Previous",cx).on_click(cx.listener(move |this,_,_,cx|{this.queue_page=Some(page.page-1);cx.notify();}))))

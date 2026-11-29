@@ -1005,6 +1005,16 @@ pub fn import_link_collection(path:&std::path::Path,target:Option<i64>)->Result<
 pub fn playlist_link_list(id:i64)->Result<String>{crate::wetube_collection_io::links(&db().lock(),id)}
 pub fn duplicate_local_playlist(id:i64)->Result<crate::wetube_collection_io::Added>{crate::wetube_collection_io::duplicate(&mut db().lock(),id,crate::api::json::now())}
 
+/// Playlist-only archive, separate from the full legacy settings backup.
+pub fn export_local_collections(path:&std::path::Path,only:Option<i64>)->Result<crate::wetube_collection_archive::Report>{
+    let (bytes,report)=crate::wetube_collection_archive::snapshot(&db().lock(),only)?;
+    crate::wetube_collection_archive::publish(path,&bytes)?;Ok(report)
+}
+pub fn restore_local_collections(bytes:&[u8])->Result<crate::wetube_collection_archive::Report>{
+    crate::wetube_collection_archive::restore(&mut db().lock(),bytes,crate::api::json::now())
+}
+pub fn hydrate_local_playlist(id:i64)->Result<usize>{crate::wetube_collection_archive::hydrate(&mut db().lock(),id)}
+
 pub fn playlist_items(id: i64) -> Vec<VideoItem> {
     let conn = db().lock();
     let mut st = conn

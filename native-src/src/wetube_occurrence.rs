@@ -44,6 +44,29 @@ impl Queue {
         }
         active.map(|i|(result,i))
     }
+    /// Remove only items after the still-active occurrence. A confirmation
+    /// opened for an old active occurrence cannot truncate a different queue.
+    pub fn trim_upcoming(&mut self,pos:Option<usize>,expected:u128)->Option<usize>{
+        let i=pos.filter(|&i|self.token(i)==Some(expected))?;
+        let count=self.len().saturating_sub(i+1);
+        self.videos.truncate(i+1);self.tokens.truncate(i+1);self.indices.retain(|_,index|*index<=i);
+        Some(count)
+    }
+    /// Explicit copy preserves occurrences, order and duplicates. Never silently
+    /// truncate a clipboard export or emit untrusted URL components.
+    pub fn link_text(&self)->Result<String>{
+        ensure!(!self.is_empty()&&self.len()<=5000,"Copy links supports 1–5,000 queue entries");
+        let mut out=String::new();for v in self.iter(){ensure!(crate::wetube_session::valid_id(&v.id),"Invalid video ID");out.push_str("https://www.youtube.com/watch?v=");out.push_str(&v.id);out.push('\n');}Ok(out)
+    }
+    /// Explicit bounded snapshot for a queue longer than the saved-queue limit.
+    /// All selected neighbors must be valid; this operation never skips entries.
+    pub fn window_for_save(&self,selected:Option<usize>)->Result<(Self,usize)>{
+        let i=selected.filter(|&i|i<self.len()).ok_or_else(||anyhow::anyhow!("Select an active queue item first"))?;
+        let start=i.saturating_sub(LIMIT/2).min(self.len().saturating_sub(LIMIT));
+        let end=start.saturating_add(LIMIT).min(self.len());
+        let mut q=Self::default();for n in start..end{let v=&self.videos[n];ensure!(crate::wetube_session::valid_id(&v.id),"Invalid video ID in selected window");let t=self.tokens[n];q.indices.insert(t,q.videos.len());q.tokens.push(t);q.videos.push(v.clone());}
+        Ok((q,i-start))
+    }
     pub fn shuffle(&mut self,pos:&mut Option<usize>){
         use rand::seq::SliceRandom;
         let active=pos.and_then(|i|self.token(i));
@@ -84,6 +107,7 @@ pub(crate) fn decode(raw:&str)->Result<(Queue,usize)>{
     Ok((q,s.selected))
 }
 pub fn save(queue:&Queue,selected:Option<usize>)->Result<()>{ensure!(crate::store::wetube_kv_set(KEY,&encode(queue,selected)?),"Could not write saved queue");Ok(())}
+pub fn save_window(queue:&Queue,selected:Option<usize>)->Result<usize>{let(q,i)=queue.window_for_save(selected)?;save(&q,Some(i))?;Ok(q.len())}
 pub fn load()->Result<Option<(Queue,usize)>>{
     let Some(raw)=crate::store::wetube_kv_read_bounded(KEY,MAX_BYTES)?.filter(|s|!s.is_empty())else{return Ok(None);};
     ensure!(raw.len()<=MAX_BYTES,"Queue exceeds storage limit");
@@ -115,6 +139,9 @@ mod tests{
         for i in 0..q.len(){assert_eq!(q.index(q.token(i).unwrap()),Some(i));}
         q.clear();assert!(q.indices.is_empty());assert!(q.index(active).is_none());
     }
+    #[test]fn trim_upcoming_requires_current_occurrence(){let mut q=q();let active=q.token(1).unwrap();let old=q.token(0).unwrap();let removed=q.token(2).unwrap();assert_eq!(q.trim_upcoming(Some(1),old),None);assert_eq!(q.len(),3);assert_eq!(q.trim_upcoming(Some(1),active),Some(1));assert_eq!(q.token(1),Some(active));assert_eq!(q.index(removed),None);assert_eq!(q.trim_upcoming(Some(1),active),Some(0));}
+    #[test]fn link_text_preserves_duplicate_occurrences_and_limits(){let q=q();let s=q.link_text().unwrap();let ids=s.lines().map(|l|l.rsplit('=').next().unwrap()).collect::<Vec<_>>();assert_eq!(ids,["abcdefghijk","12345678901","abcdefghijk"]);assert!(Queue::default().link_text().is_err());let mut bad=Queue::from_videos(vec![VideoItem{id:"bad".into(),..Default::default()}]);assert!(bad.link_text().is_err());bad.clear();let large=Queue::from_videos(vec![VideoItem{id:"abcdefghijk".into(),..Default::default()};5001]);assert!(large.link_text().is_err());}
+    #[test]fn saved_window_exact_occurrence_at_edges(){let q=Queue::from_videos(vec![VideoItem{id:"abcdefghijk".into(),..Default::default()};500]);for i in [0,100,250,499]{let(w,pos)=q.window_for_save(Some(i)).unwrap();assert_eq!(w.len(),200);assert_eq!(w.token(pos),q.token(i));let(restored,j)=decode(&encode(&w,Some(pos)).unwrap()).unwrap();assert_eq!(restored.token(j),q.token(i));}assert!(q.window_for_save(None).is_err());assert!(q.window_for_save(Some(500)).is_err());}
     #[test]fn stale_and_corrupt_tokens_fail_closed(){
         let mut q=q();let old=q.token(0).unwrap();q.clear();q.push(VideoItem{id:"abcdefghijk".into(),..Default::default()});
         assert!(!q.remove_token(&mut None,old));assert!(!q.move_token(&mut None,old,true));

@@ -33,6 +33,7 @@ mod wetube_library;
 mod wetube_commands;
 mod wetube_collection_io;
 mod wetube_collection_archive;
+mod wetube_installation;
 
 pub(crate) const PRODUCT_NAME: &str = "WeTube Desktop";
 pub(crate) const PRODUCT_CREDIT: &str = "by WFS Project";

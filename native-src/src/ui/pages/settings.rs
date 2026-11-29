@@ -1133,9 +1133,16 @@ impl SettingsPage {
     fn about(&self, cx: &mut Context<Self>) -> Div {
         let s = store::settings_snapshot();
         let mpv_status = crate::player::mpv::diagnostic();
+        let program=std::env::current_exe().ok().and_then(|exe|exe.parent().map(|p|p.to_path_buf()));
+        let profile=store::data_dir();
+        let program_label=program.as_ref().map(|p|format!("{} · {}",crate::wetube_installation::classify(p).label(),p.display())).unwrap_or_else(||"Program folder unavailable".into());
+        let profile_label=format!("{} · retained by uninstall",profile.display());
         card(cx)
             .child(row(crate::PRODUCT_FULL_NAME, &format!("Native Edition {} · Rust GPUI", env!("CARGO_PKG_VERSION")), div(), cx))
             .child(row("Interface", "Native GPUI · GPU-rendered · SQLite local library", div(), cx))
+            .child(row("Program folder", &program_label, folder_buttons("program-open","program-copy",program,cx),cx))
+            .child(row("Local profile", &profile_label, folder_buttons("profile-open","profile-copy",Some(profile),cx),cx))
+            .child(row("Installation family", "WFS Project → WeTube Desktop. Existing installs upgrade in place; uninstall leaves your profile and sibling applications intact.",div(),cx))
             .child(row("Video engine", &mpv_status, pill("wetube-recheck-engine", Some("refresh-cw"), "Recheck", cx).on_click(|_, _, cx| { cx.refresh_windows(); }), cx))
             .child(row("yt-dlp", self.ytdlp_version.as_deref().unwrap_or("not installed"), div(), cx))
             .child({
@@ -1161,6 +1168,21 @@ impl SettingsPage {
             }), cx))
 
     }
+}
+
+fn folder_buttons(open_id:&'static str, copy_id:&'static str, path:Option<std::path::PathBuf>, cx:&App)->Div {
+    let target=path.clone();
+    div().flex().flex_wrap().gap_2()
+        .child(pill(open_id,Some("folder-open"),"Open folder",cx).on_click(move|_,_,cx|{
+            match target.as_ref().filter(|p|p.is_dir()) {
+                Some(p)=>if let Err(e)=open::that(p){toast(cx,format!("Could not open folder: {e}"));},
+                None=>toast(cx,"Folder unavailable"),
+            }
+        }))
+        .child(pill(copy_id,Some("copy"),"Copy path",cx).on_click(move|_,_,cx|{
+            if let Some(p)=path.as_ref(){copy_to_clipboard(p.to_string_lossy().into_owned(),cx);}
+            else{toast(cx,"Folder unavailable");}
+        }))
 }
 
 #[derive(Clone, Copy)]

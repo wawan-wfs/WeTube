@@ -2,8 +2,22 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path .).Path
 $evidence = Join-Path $root 'installer-evidence'
 New-Item -ItemType Directory -Force $evidence | Out-Null
-$app = Join-Path $env:RUNNER_TEMP ('wetube-install-' + [Guid]::NewGuid().ToString('N'))
+# Use the installer's actual default, not a /DIR override.
+$suite = Join-Path $env:LOCALAPPDATA 'Programs\WFS Project'
+$app = Join-Path $suite 'WeTube Desktop'
+$reg = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{0F9A10D4-4D59-4CB5-9299-A6984FCF4AC0}_is1'
+$group = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)) 'WFS Project\WeTube Desktop'
+if ((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $group)) {
+    throw 'Clean installation test requires an uninstalled WeTube profile and no existing application directory or menu group'
+}
+$sibling = Join-Path $suite ('AcceptanceSibling-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $sibling -Force | Out-Null
+$siblingMarker = Join-Path $sibling 'keep.txt'
+[IO.File]::WriteAllText($siblingMarker,'other WFS application must survive')
 $env:WETUBE_NATIVE_DATA_DIR = Join-Path $env:RUNNER_TEMP ('wetube-profile-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $env:WETUBE_NATIVE_DATA_DIR -Force | Out-Null
+$profileMarker = Join-Path $env:WETUBE_NATIVE_DATA_DIR 'keep.txt'
+[IO.File]::WriteAllText($profileMarker,'existing WeTube profile must survive')
 $setup = Get-ChildItem native-src/dist/*-setup.exe -File
 if (@($setup).Count -ne 1) { throw 'Expected exactly one installer' }
 function Run-Wait($file, $arguments, $seconds) {
@@ -15,8 +29,32 @@ function Run-Wait($file, $arguments, $seconds) {
     if ($p.ExitCode -ne 0) { throw "Process failed: $file exit $($p.ExitCode)" }
 }
 function Quote($s) { return ([char]34 + $s + [char]34) }
+function Assert-Retained {
+    if (!(Test-Path -LiteralPath $siblingMarker -PathType Leaf) -or [IO.File]::ReadAllText($siblingMarker) -cne 'other WFS application must survive') { throw 'Shared WFS Project sibling changed' }
+    if (!(Test-Path -LiteralPath $profileMarker -PathType Leaf) -or [IO.File]::ReadAllText($profileMarker) -cne 'existing WeTube profile must survive') { throw 'Local profile changed' }
+}
+function Assert-RegisteredLocation {
+    $location = (Get-ItemProperty -LiteralPath $reg -Name InstallLocation).InstallLocation
+    if ([IO.Path]::GetFullPath($location).TrimEnd([char]92) -ne [IO.Path]::GetFullPath($app).TrimEnd([char]92)) { throw "Wrong registered install location: $location" }
+}
+function Run-Rejected($path, $name) {
+    $log = Join-Path $evidence $name
+    $p = Start-Process -FilePath $setup.FullName -ArgumentList @('/SP-','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR=' + (Quote $path)),('/LOG=' + (Quote $log))) -PassThru
+    if (!$p.WaitForExit(90000)) {
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        throw 'Rejected-destination test timed out'
+    }
+    if ($p.ExitCode -eq 0) { throw "Unsafe destination unexpectedly accepted: $path" }
+    if (Test-Path -LiteralPath (Join-Path $path 'wetube.exe')) { throw 'Rejected destination contains installed executable' }
+    if (!(Test-Path -LiteralPath $log -PathType Leaf)) { throw 'Missing destination rejection log' }
+    Assert-Retained
+}
 try {
-    Run-Wait $setup.FullName @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR=' + (Quote $app)),('/LOG=' + (Quote (Join-Path $evidence 'install.log')))) 600
+    # Negative test for a direct installation into the shared parent.
+    Run-Rejected $suite 'reject-parent.log'
+    if (Test-Path -LiteralPath $reg) { throw 'Rejected installation registered an application' }
+    # No /DIR: assert actual Inno default. Explicitly exercise the optional desktop task.
+    Run-Wait $setup.FullName @('/SP-','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=desktopicon',('/LOG=' + (Quote (Join-Path $evidence 'install.log')))) 600
     $exe = Join-Path $app 'wetube.exe'
     $dll = Join-Path $app 'libmpv-2.dll'
     if (!(Test-Path $exe -PathType Leaf) -or !(Test-Path $dll -PathType Leaf)) { throw 'Installed exe or DLL missing' }
@@ -25,6 +63,32 @@ try {
     $exeSha = (Get-FileHash $exe -Algorithm SHA256).Hash
     $buildSha = (Get-FileHash native-src/target/release/wetube.exe -Algorithm SHA256).Hash
     if ($exeSha -ne $buildSha) { throw 'Installed executable hash mismatch' }
+    Assert-RegisteredLocation
+    Assert-Retained
+    $shortcut = Join-Path $group 'WeTube Desktop.lnk'
+    $uninstallShortcut = Join-Path $group 'Uninstall WeTube Desktop.lnk'
+    $desktopShortcut = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)) 'WeTube Desktop.lnk'
+    foreach ($link in @($shortcut,$uninstallShortcut,$desktopShortcut)) {
+        if (!(Test-Path -LiteralPath $link -PathType Leaf)) { throw "Missing shortcut: $link" }
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    $programLink = $shell.CreateShortcut($shortcut)
+    $desktopLink = $shell.CreateShortcut($desktopShortcut)
+    $removeLink = $shell.CreateShortcut($uninstallShortcut)
+    if ($programLink.TargetPath -ne $exe -or $programLink.WorkingDirectory -ne $app -or $desktopLink.TargetPath -ne $exe -or $removeLink.TargetPath -ne (Join-Path $app 'unins000.exe')) { throw 'Shortcut target/working directory mismatch' }
+    @{status='PASS'; install_path=$app; start_menu=$group; registered_location_verified=$true; parent_rejected=$true; shortcut_targets_verified=$true; sibling_preserved=$true; profile_preserved=$true} | ConvertTo-Json | Set-Content (Join-Path $evidence 'install-layout.json')
+    # A second copy with the same AppId must be rejected before writing.
+    $other = Join-Path $env:RUNNER_TEMP ('wetube-relocate-' + [Guid]::NewGuid().ToString('N') + '\WFS Project\WeTube Desktop')
+    Run-Rejected $other 'reject-relocation.log'
+    Assert-RegisteredLocation
+    # Actual same-folder reinstall: reuse the exact verified runtime.
+    $upgradeLog = Join-Path $evidence 'upgrade.log'
+    Run-Wait $setup.FullName @('/SP-','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=desktopicon',('/LOG=' + (Quote $upgradeLog))) 600
+    Assert-RegisteredLocation
+    Assert-Retained
+    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $buildSha -or (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha) { throw 'Upgrade altered verified binary bytes' }
+    if (!(Select-String -LiteralPath $upgradeLog -SimpleMatch 'WeTube: reused verified installed libmpv runtime.' -Quiet)) { throw 'Verified runtime reuse was not observed' }
+    @{status='PASS'; in_place=$true; relocation_rejected=$true; runtime_reused=$true; registered_location_verified=$true; profile_preserved=$true; sibling_preserved=$true} | ConvertTo-Json | Set-Content (Join-Path $evidence 'upgrade.json')
     # Inno Setup pads fixed-width version-resource strings with trailing spaces.
     # Do not normalize internal characters, case, prefixes or leading whitespace.
     function Normalize-ResourceValue([string]$value) {
@@ -139,7 +203,11 @@ public static class WetubeWindowEvidence {
     if (Test-Path $uninstaller -PathType Leaf) {
         Run-Wait $uninstaller @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG=' + (Quote (Join-Path $evidence 'uninstall.log')))) 120
         if ((Test-Path (Join-Path $app 'wetube.exe')) -or (Test-Path (Join-Path $app 'libmpv-2.dll'))) { throw 'Uninstall left app binaries' }
-        @{status='PASS'; app_binaries_removed=$true} | ConvertTo-Json | Set-Content (Join-Path $evidence 'uninstall.json')
+        Assert-Retained
+        if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath (Join-Path $group 'WeTube Desktop.lnk')) -or (Test-Path -LiteralPath (Join-Path $group 'Uninstall WeTube Desktop.lnk')) -or (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)) 'WeTube Desktop.lnk'))) { throw 'Uninstall left registration or application shortcuts' }
+        @{status='PASS'; app_binaries_removed=$true; sibling_preserved=$true; profile_preserved=$true; shortcuts_removed=$true} | ConvertTo-Json | Set-Content (Join-Path $evidence 'uninstall.json')
     }
     if (Test-Path $env:WETUBE_NATIVE_DATA_DIR) { Remove-Item -LiteralPath $env:WETUBE_NATIVE_DATA_DIR -Recurse -Force }
+    # Remove only the test-created unique sibling; never the WFS Project parent.
+    if (Test-Path -LiteralPath $sibling) { Remove-Item -LiteralPath $sibling -Recurse -Force }
 }

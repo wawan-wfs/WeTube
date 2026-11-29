@@ -374,13 +374,14 @@ pub struct LibraryPage {
     catalog:crate::wetube_catalog::Catalog,
     saved_catalog:crate::wetube_catalog::Catalog,
     account_catalog:crate::wetube_catalog::Catalog,
+    vault_open:bool,
 }
 
 impl LibraryPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search library and history"));
         cx.observe(&filter, |_, _, cx| cx.notify()).detach();
-        let mut s = Self { scroll: ScrollHandle::new(), filter, yt: None, catalog:Default::default(), saved_catalog:Default::default(),account_catalog:Default::default() };
+        let mut s = Self { scroll: ScrollHandle::new(), filter, yt: None, catalog:Default::default(), saved_catalog:Default::default(),account_catalog:Default::default(),vault_open:false };
         if crate::api::auth::signed_in() {
             s.yt = Some(Load::Loading);
             cx.spawn(async move |this, cx| {
@@ -499,14 +500,17 @@ impl Render for LibraryPage {
                         .child(pill("lib-new-playlist", Some("plus"), "New playlist", cx).on_click(|_, window, cx| {
                             prompt_text("New playlist", "Playlist name", window, cx, |name, _, cx| { store::playlist_create(&name); cx.refresh_windows(); });
                         })))
-                    .child(div().flex().flex_col().gap_2().p_4().rounded_xl().border_1().border_color(p.border).bg(p.surface2)
+                    .child(div().flex().flex_wrap().items_center().gap_2()
+                        .child(pill("lib-vault-toggle",Some(if self.vault_open{"chevron-up"}else{"chevron-down"}),if self.vault_open{"Hide collection vault"}else{"Collection vault"},cx).on_click(cx.listener(|this,_,_,cx|{this.vault_open^=true;cx.notify();})))
+                        .child(div().text_xs().text_color(p.text2).child("Inspect, export or restore local playlist archives")))
+                    .when(self.vault_open,|d|d.child(div().flex().flex_col().gap_2().p_4().rounded_xl().border_1().border_color(p.border).bg(p.surface2)
                         .child(section_title("Collection vault",cx))
                         .child(div().text_sm().text_color(p.text2).child("Move your local playlists between devices without exporting account settings or credentials."))
                         .child(div().flex().flex_wrap().gap_2()
                             .child(pill("lib-export-archive",Some("download"),"Export playlist archive",cx).on_click(|_,_,cx|export_collection_archive(None,cx)))
                             .child(pill("lib-inspect-archive",Some("search"),"Inspect archive",cx).on_click(|_,_,cx|inspect_collection_archive(cx)))
                             .child(pill("lib-restore-archive",Some("upload"),"Restore archive",cx).on_click(|_,window,cx|restore_collection_archive(window,cx))))
-                        .child(div().text_xs().text_color(p.text2).child("Unencrypted JSON · 16 MiB maximum · up to 50,000 video entries · restores create copies")))
+                        .child(div().text_xs().text_color(p.text2).child("Unencrypted JSON · 16 MiB maximum · up to 50,000 video entries · restores create copies"))))
                     .child(div().flex().items_center().gap_2().child(icon("search").size_4().text_color(p.text2)).child(Input::new(&self.filter).appearance(false).cleanable(true)))
                     .child(div().text_xs().text_color(p.text2).child(format!("{count} matching · {playlist_count} local playlists")))
                     .child(div().flex().flex_col().gap_2().p_3().rounded_lg().bg(p.surface2)
@@ -538,6 +542,7 @@ impl Render for LibraryPage {
                                 Err(e) => toast(cx, e.to_string()),
                             }
                         })).child(div().text_xs().text_color(p.text2).child("Private checkpoint · up to 200 items")))))
+                .child(div().flex().flex_col().gap_4().child(section_title("On this computer",cx)).child(grid(cards,width)).child(catalog_nav("library-local",local_page,cx,|this,n|{this.catalog.page=n;})))
                 .when(!history.is_empty(), |d| {
                     d.child(
                         div()
@@ -564,7 +569,6 @@ impl Render for LibraryPage {
                 }), |d, body| {
                     d.child(div().flex().flex_col().gap_4().child(section_title("Your YouTube playlists", cx)).child(body).child(catalog_nav("library-account",account_page,cx,|this,n|{this.account_catalog.page=n;})))
                 })
-                .child(div().flex().flex_col().gap_4().child(section_title("On this computer",cx)).child(grid(cards,width)).child(catalog_nav("library-local",local_page,cx,|this,n|{this.catalog.page=n;})))
                 .when(!saved.is_empty(), |d| {
                     d.child(
                         div()

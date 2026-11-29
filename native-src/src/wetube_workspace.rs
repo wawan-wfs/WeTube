@@ -60,6 +60,10 @@ pub fn shorts(content:f32,viewport:f32,height:f32,comments:bool,ui_scale:f32)->S
     let (width,height)=fit_ratio((content-reserved).max(1.0),(finite_extent(height)-toolbar_height(viewport,ui_scale)-32.0).max(1.0),9.0/16.0);
     ShortsLayout{width,height,comments_width,comments_overlay:overlay}
 }
+/// Compact Shorts action rail. Below the minimum usable height, the UI
+/// scrolls the controls instead of shrinking targets indefinitely.
+pub fn shorts_action_size(height:f32)->f32 { ((finite_extent(height)-140.)/5.).clamp(32.,48.) }
+pub fn shorts_actions_scroll(height:f32)->bool { finite_extent(height)<300. }
 /// Stable ordinal slices: never deduplicate repeated videos or lose the active
 /// occurrence. None follows the playing entry; Some selects a page explicitly.
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -164,6 +168,12 @@ pub fn queue_target<T>(items:&[T],index:usize,expected:&str,id:impl Fn(&T)->&str
 #[cfg(test)]
 mod surface_tests {
     use super::*;
+    #[test] fn short_rail_bounds(){
+        for h in [0.,100.,200.,299.,300.,380.,500.,f32::NAN,f32::INFINITY] {
+            let s=shorts_action_size(h);assert!((32.0..=48.0).contains(&s));
+            if !shorts_actions_scroll(h){assert!(5.*s+140.<=h+0.001);}
+        }
+    }
     #[test] fn sixteen_viewports_all_ten_workspaces(){
         for w in [720.,856.,1280.,1920.] {for s in [0.75,1.,1.25,1.5] {for page in WORKSPACES {
             let watching=page==Workspace::Watch;

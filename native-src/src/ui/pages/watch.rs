@@ -1575,7 +1575,9 @@ impl Render for WatchPage {
                 .child(div().flex().flex_col().w(primary_w).flex_none().child(player_box).child(primary_info))
                 .child(secondary)
         };
-        page_scroll("watch-scroll", &self.scroll).child(div().flex().flex_col().when(!ui.theater, |d| d.child(div().px_6().pt_4().child(workspace_header("Now watching", "Native playback · F fullscreen · Esc exit", "play", cx)))).child(body)).into_any_element()
+        // Playback takes precedence over a redundant heading; the video title,
+        // metadata and player controls provide the actual context below it.
+        page_scroll("watch-scroll", &self.scroll).child(div().flex().flex_col().child(body)).into_any_element()
     }
 }
 

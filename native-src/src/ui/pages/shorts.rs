@@ -602,21 +602,23 @@ impl Render for ShortsPage {
         let v = self.list[self.idx].clone();
         let geometry=crate::wetube_workspace::shorts(ui.content_width.into(),ui.viewport.width.into(),ui.viewport.height.into(),self.show_comments,store::settings_snapshot().ui_scale);
         let h=px(geometry.height);let w=px(geometry.width);
+        let action_size=px(crate::wetube_workspace::shorts_action_size(geometry.height));
+        let scroll_actions=crate::wetube_workspace::shorts_actions_scroll(geometry.height);
         let votes = self.votes.get(&v.id).cloned();
         let cid = v.channel_id.clone();
         let watch_id = v.id.clone();
         let share_id = v.id.clone();
-        let action = |id: &'static str, ic: &'static str, label: String, cx: &App| {
+        let action = |id: &'static str, ic: &'static str, label: String, interactive:bool, cx: &App| {
             let p = pal(cx);
             div()
                 .id(id)
-                .tab_index(0).aria_label(label.clone()).focus_visible(move|s|s.border_2().border_color(p.accent))
+                .aria_label(label.clone()).when(interactive,|d|d.tab_index(0).focus_visible(move|s|s.border_2().border_color(p.accent)))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap_1()
-                .cursor_pointer()
-                .child(div().flex().items_center().justify_center().size_12().rounded_full().bg(p.chip).hover(move |s| s.bg(p.hover)).child(icon(ic).size_6().text_color(p.text)))
+                .when(interactive,|d|d.cursor_pointer())
+                .child(div().flex().items_center().justify_center().w(action_size).h(action_size).rounded_full().bg(p.chip).when(interactive,|d|d.hover(move |s| s.bg(p.hover))).child(icon(ic).size_5().text_color(p.text)))
                 .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text).child(label))
         };
         let comments_panel = if self.show_comments { self.render_comments(h,px(geometry.comments_width),cx) } else { div().into_any_element() };
@@ -693,18 +695,19 @@ impl Render for ShortsPage {
                     ),
             )
             .child(
-                div()
+                div().id("shorts-action-rail")
                     .flex()
                     .flex_col()
-                    .justify_end()
+                    .when(!scroll_actions,|d|d.justify_end())
+                    .when(scroll_actions,|d|d.overflow_y_scroll().on_scroll(|_,_,cx|cx.stop_propagation()))
                     .h(h)
-                    .gap_4()
-                    .pb_4()
-                    .child(action("sh-like", "thumbs-up", votes.as_ref().map(|v| compact_number(v.likes)).unwrap_or_else(|| "Like".into()), cx))
-                    .child(action("sh-dislike", "thumbs-down", votes.as_ref().map(|v| compact_number(v.dislikes)).unwrap_or_else(|| "Dislike".into()), cx))
+                    .gap_2()
+                    .pb_2()
+                    .child(action("sh-like", "thumbs-up", votes.as_ref().map(|v| format!("{} likes",compact_number(v.likes))).unwrap_or_else(|| "Likes".into()),false,cx))
+                    .child(action("sh-dislike", "thumbs-down", votes.as_ref().map(|v| format!("{} dislikes",compact_number(v.dislikes))).unwrap_or_else(|| "Dislikes".into()),false,cx))
                     .child({
                         let n = self.meta.get(&v.id).and_then(|w| w.comment_count_text.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Comments".into());
-                        action("sh-comments", "message-square", n, cx).on_click(cx.listener(|t, _, _, cx| {
+                        action("sh-comments", "message-square", n,true,cx).on_click(cx.listener(|t, _, _, cx| {
                             if t.show_comments {
                                 t.show_comments = false;
                                 cx.notify();
@@ -713,8 +716,8 @@ impl Render for ShortsPage {
                             }
                         }))
                     })
-                    .child(action("sh-share", "share-2", "Share".into(), cx).on_click(move |_, _, cx| copy_to_clipboard(format!("https://youtube.com/shorts/{share_id}"), cx)))
-                    .child(action("sh-watch", "monitor-play", "Full".into(), cx).on_click(move |_, window, cx| {
+                    .child(action("sh-share", "share-2", "Share".into(),true,cx).on_click(move |_, _, cx| copy_to_clipboard(format!("https://youtube.com/shorts/{share_id}"), cx)))
+                    .child(action("sh-watch", "monitor-play", "Full".into(),true,cx).on_click(move |_, window, cx| {
                         navigate(Route::Watch { id: watch_id.clone(), playlist: None, start: None }, window, cx)
                     })),
             )

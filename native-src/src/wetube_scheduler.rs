@@ -38,3 +38,58 @@ pub fn may_defer<'a>(keys:impl IntoIterator<Item=(&'a str,&'a str)>,video:&str,f
     }
     #[test] fn fifo_not_storage_order() {assert_eq!(next_ready([(42,State::Waiting),(7,State::Waiting),(2,State::Running),(5,State::Waiting)]),Some(5));}
 }
+
+/// A bounded bulk retry plan. Existing queued/running work reserves both slots
+/// and identities. Interrupted rows are considered in display/admission order.
+/// Identity pairs include format, so different legitimate formats are distinct.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum RetryState { Active, Interrupted, Other }
+#[derive(Clone,Copy,Debug)]
+pub struct RetryCandidate<'a> {
+    pub id:u64, pub video:&'a str, pub format:&'a str,
+    pub state:RetryState, pub eligible:bool,
+}
+#[derive(Debug,Default,PartialEq,Eq)]
+pub struct RetryPlan { pub selected:Vec<u64>, pub duplicate:usize, pub invalid:usize, pub capacity:usize }
+pub fn plan_interrupted(jobs:&[RetryCandidate<'_>])->RetryPlan {
+    use std::collections::HashSet;
+    let mut plan=RetryPlan::default();
+    let mut keys=HashSet::new();
+    let mut active=0usize;
+    for j in jobs.iter().filter(|j|j.state==RetryState::Active){
+        active=active.saturating_add(1); keys.insert((j.video,j.format));
+    }
+    for j in jobs.iter().filter(|j|j.state==RetryState::Interrupted){
+        if !j.eligible {plan.invalid+=1;continue;}
+        if keys.contains(&(j.video,j.format)){plan.duplicate+=1;continue;}
+        if active>=ACTIVE_LIMIT {plan.capacity+=1;continue;}
+        keys.insert((j.video,j.format)); plan.selected.push(j.id);active+=1;
+    }
+    plan
+}
+#[cfg(test)]
+mod bulk_tests {
+    use super::*;
+    fn c<'a>(id:u64,v:&'a str,f:&'a str,state:RetryState,eligible:bool)->RetryCandidate<'a>{RetryCandidate{id,video:v,format:f,state,eligible}}
+    #[test] fn active_reservations_and_duplicate_formats(){
+        use RetryState::*;
+        let plan=plan_interrupted(&[
+            c(1,"a","audio",Active,true),c(2,"a","audio",Interrupted,true),
+            c(3,"a","720",Interrupted,true),c(4,"a","720",Interrupted,true),
+            c(5,"b","audio",Interrupted,false),c(6,"c","audio",Other,true),
+        ]);
+        assert_eq!(plan,RetryPlan{selected:vec![3],duplicate:2,invalid:1,capacity:0});
+    }
+    #[test] fn bulk_retry_respects_global_capacity(){
+        use RetryState::*;
+        let ids:Vec<_>=(0..505).map(|i|format!("video-{i}")).collect();
+        let jobs:Vec<_>=ids.iter().enumerate().map(|(i,v)|c(i as u64,v,"audio",if i<499{Active}else{Interrupted},true)).collect();
+        let plan=plan_interrupted(&jobs);assert_eq!(plan.selected,vec![499]);assert_eq!(plan.capacity,5);
+    }
+    #[test] fn fifty_thousand_terminal_rows_do_not_consume_capacity(){
+        use RetryState::*;
+        let mut jobs=vec![c(0,"old","audio",Other,true);50_000];
+        jobs.push(c(50_001,"new","audio",Interrupted,true));
+        assert_eq!(plan_interrupted(&jobs).selected,vec![50_001]);
+    }
+}

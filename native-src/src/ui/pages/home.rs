@@ -394,7 +394,7 @@ impl Render for HomePage {
                 } else {
                     let (videos, shorts): (Vec<&Item>, Vec<&Item>) =
                         items.into_iter().partition(|i| !matches!(i, Item::Video(v) if v.is_short));
-                    let mut col = div().flex().flex_col().gap_8();
+                    let mut col = div().flex().flex_col().when(layout.compact,|d|d.gap_4()).when(!layout.compact,|d|d.gap_8());
                     let list_mode=self.catalog.list;
                     let cards:Vec<AnyElement>=videos.iter().map(|i|if list_mode{catalog_row(i,width,cx)}else{grid_item(i,card_w,true,cx)}).collect();
                     let split = cards.len().min(if list_mode{6}else{layout.columns * 2});
@@ -422,8 +422,9 @@ impl Render for HomePage {
             }
         };
         page_scroll("home-scroll",&self.scroll).child(div().flex().flex_col()
-            .child(div().px_6().pt_4().pb_1().child(workspace_header("Discover", "Browse videos, channels and your local subscriptions", "compass", cx)))
-            .child(div().px_6().py_2().flex().flex_wrap().gap_2()
+            .when(!layout.compact,|d|d.child(div().px_6().pt_4().pb_1().child(workspace_header("Discover", "Browse videos, channels and your local subscriptions", "compass", cx))))
+            .child(div().px_6().py_2().flex().flex_wrap().items_center().gap_2()
+                .when(layout.compact,|d|d.child(div().flex_1().min_w(px(112.)).child(section_title("Discover",cx))))
                 .child(pill("discover-refresh",Some("refresh-cw"),"Refresh feed",cx).on_click(cx.listener(|this,_,_,cx|this.load(cx))))
                 .child(pill("discover-library",Some("library"),"Library",cx).on_click(|_,window,cx|navigate(Route::Library,window,cx)))
                 .child(chip("home-display",if self.catalog.list{"List view"}else{"Grid view"},self.catalog.list,cx).on_click(cx.listener(|this,_,_,cx|{this.catalog.list^=true;cx.notify();})))

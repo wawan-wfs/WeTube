@@ -1233,6 +1233,7 @@ impl Render for SettingsPage {
                 .items_center()
                 .gap_2()
                 .mb_3()
+                .w_full()
                 .px_3()
                 .h_9()
                 .rounded_full()
@@ -1256,6 +1257,7 @@ impl Render for SettingsPage {
                     .flex()
                     .items_center()
                     .gap_3()
+                    .when(compact,|d|d.w(px((layout.rail_width-16.).max(1.)/if layout.rail_width>=560.{3.}else{2.})))
                     .px_3()
                     .h_10()
                     .rounded_lg()
@@ -1323,8 +1325,8 @@ impl Render for SettingsPage {
                     .flex_1().max_w(px(860.))
                     .min_w_0()
                     .child(workspace_header(title, "WeTube Desktop by WFS Project · local preferences", "settings", cx))
-                    .child(div().flex().flex_wrap().gap_2().p_3().rounded_lg().bg(p.surface2)
-                        .child(div().text_xs().text_color(p.text2).child("Keyboard: F6 search/workspace · F11 Watch fullscreen · Esc close dialog/fullscreen · PiP: Space/K pause, arrows seek, M mute, Esc close")))
+                    .when(matches!(self.section,Section::General|Section::Player),|d|d.child(div().flex().flex_wrap().gap_2().p_3().rounded_lg().bg(p.surface2)
+                        .child(div().text_xs().text_color(p.text2).child("Keyboard: F6 search/workspace · F11 Watch fullscreen · Esc close dialog/fullscreen · PiP: Space/K pause, arrows seek, M mute, Esc close"))))
                     .child(div().p_4().rounded_xl().border_1().border_color(p.border).bg(p.surface).flex().flex_col().gap_3().child(content)),
             ),
         )

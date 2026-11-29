@@ -573,6 +573,9 @@ pub fn write_download_rows(rows:&[(String,String)])->Result<()> {
 pub fn update_download_row(id:&str,payload:&str,done:bool)->Result<()> {
     crate::wetube_journal::update_row(&mut db().lock(),id,payload,done)
 }
+pub fn update_download_rows(rows:&[(String,String)])->Result<()> {
+    crate::wetube_journal::update_rows(&mut db().lock(),rows)
+}
 pub fn insert_download_row(id:&str,payload:&str)->Result<()> {
     crate::wetube_journal::insert_row(&mut db().lock(),id,payload)
 }

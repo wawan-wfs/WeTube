@@ -30,6 +30,7 @@ pub struct PlaylistPage {
     /// 0 playlist order, 1 title, 2 longest, 3 shortest, 4 channel
     sort: u8,
     catalog:crate::wetube_catalog::Catalog,
+    collection_tools:bool,
 }
 
 impl PlaylistPage {
@@ -119,6 +120,7 @@ impl PlaylistPage {
             filter: None,
             sort: 0,
             catalog:Default::default(),
+            collection_tools:false,
         }
     }
 
@@ -298,7 +300,8 @@ impl Render for PlaylistPage {
                     )
                     .child(pill("pl-shuffle", Some("shuffle"), "Shuffle", cx).flex_1().justify_center().on_click(cx.listener(|this, _, window, cx| this.play(true, 0, window, cx)))),
             )
-            .when_some(local_id,|d,id|d.child(pill("pl-import-links",Some("upload"),"Append video links",cx).on_click(cx.listener(move|_,_,_,cx|{
+            .when(local_id.is_some(),|d|d.child(pill("pl-tools-toggle",Some(if self.collection_tools{"chevron-up"}else{"chevron-down"}),if self.collection_tools{"Hide collection tools"}else{"Collection tools"},cx).on_click(cx.listener(|this,_,_,cx|{this.collection_tools^=true;cx.notify();}))))
+            .when_some(local_id.filter(|_|self.collection_tools),|d,id|d.child(pill("pl-import-links",Some("upload"),"Append video links",cx).on_click(cx.listener(move|_,_,_,cx|{
                 let rx=cx.prompt_for_paths(PathPromptOptions{files:true,directories:false,multiple:false,prompt:Some("Append video links".into())});
                 cx.spawn(async move|this,cx|{
                     if let Ok(Ok(Some(paths)))=rx.await{if let Some(path)=paths.into_iter().next(){
@@ -307,13 +310,13 @@ impl Render for PlaylistPage {
                     }}
                 }).detach();
             }))))
-            .when_some(local_id,|d,id|d.child(div().flex().flex_wrap().gap_2()
+            .when_some(local_id.filter(|_|self.collection_tools),|d,id|d.child(div().flex().flex_wrap().gap_2()
                 .child(pill("pl-copy-links",Some("copy"),"Copy all links",cx).on_click(move|_,_,cx|match store::playlist_link_list(id){Ok(links)=>copy_to_clipboard(links,cx),Err(e)=>toast(cx,format!("Copy links failed: {e}"))}))
                 .child(pill("pl-duplicate",Some("copy"),"Duplicate playlist",cx).on_click(move|_,_,cx|{
                     cx.spawn(async move|cx|{let result=blocking(move||store::duplicate_local_playlist(id)).await;
                         let _=cx.update(|cx|{match result{Ok(r)=>toast(cx,format!("Duplicated {} videos to a new local playlist",r.added)),Err(e)=>toast(cx,format!("Duplicate failed: {e}"))}cx.refresh_windows();});}).detach();
                 }))))
-            .when_some(local_id,|d,id|d.child(div().flex().flex_col().gap_2().p_3().rounded_lg().bg(p.surface2)
+            .when_some(local_id.filter(|_|self.collection_tools),|d,id|d.child(div().flex().flex_col().gap_2().p_3().rounded_lg().bg(p.surface2)
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Collection tools"))
                 .child(pill("pl-export-archive",Some("download"),"Export this playlist",cx).on_click(move|_,_,cx|crate::ui::pages::library::export_collection_archive(Some(id),cx)))
                 .child(pill("pl-hydrate-local",Some("refresh-cw"),"Fill titles from local history",cx).on_click(cx.listener(move|_,_,_,cx|{
@@ -425,6 +428,6 @@ impl Render for PlaylistPage {
                 col.into_any_element()
             }
         };
-        page_scroll("pl-scroll", &self.scroll).child(div().flex().flex_col().gap_4().px_6().pt_6().pb_24().child(workspace_header("Playlist", "Play, organize and manage your video collection", "list-video", cx)).child(div().flex().items_start().gap_6().when(compact, |d| d.flex_col()).child(header).child(list)))
+        page_scroll("pl-scroll", &self.scroll).child(div().flex().flex_col().gap_4().px_6().pt_6().pb_24().child(div().flex().items_start().gap_6().when(compact, |d| d.flex_col()).child(header).child(list)))
     }
 }

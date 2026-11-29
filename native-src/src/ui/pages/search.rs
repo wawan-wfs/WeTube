@@ -250,10 +250,13 @@ impl Render for SearchPage {
                 .pt_4()
                 .pb_24()
                 .child(div().w(width).flex().flex_col().gap_3()
-                    .child(workspace_header("Search results", self.query.clone(), "search", cx))
-                    .child(div().p_3().rounded_xl().bg(p.surface).border_1().border_color(p.border).child(header))
-                    .when(!f.is_default(),|d|d.child(pill("search-reset",Some("rotate-ccw"),"Reset all filters",cx).on_click(cx.listener(|this,_,_,cx|{this.filter=SearchFilter::default();this.load(cx);}))))
-                    .child(div().text_xs().text_color(p.text2).child(format!("{} loaded results",self.items.ready().map(|v|v.len()).unwrap_or(0))))
+                    .child(div().flex().flex_col().gap_2().pb_2().border_b_1().border_color(p.border)
+                        .child(div().flex().flex_wrap().items_center().justify_between().gap_2()
+                            .child(section_title("Search results",cx))
+                            .child(div().text_xs().text_color(p.text2).child(format!("{} loaded results",self.items.ready().map(|v|v.len()).unwrap_or(0)))))
+                        .child(div().text_sm().text_color(p.text2).truncate().child(self.query.clone()))
+                        .child(header)
+                        .when(!f.is_default(),|d|d.child(pill("search-reset",Some("rotate-ccw"),"Reset all filters",cx).on_click(cx.listener(|this,_,_,cx|{this.filter=SearchFilter::default();this.load(cx);})))))
                     .children(filters).child(body)),
         )
     }

@@ -605,6 +605,56 @@ pub fn cancel(id:u64,cx:&mut App){
     dispatch_ready(cx);cx.refresh_windows();
 }
 
+/// Explicitly retry interrupted jobs in a bounded transaction. Never run
+/// network work at startup, and never silently change the original folder.
+pub fn retry_interrupted(cx:&mut App){
+    load_history(cx);
+    if history_blocked(cx){toast(cx,"Download journal is unreadable");return;}
+    let tools_ready=streams::ytdlp_path().is_some()&&ffmpeg_path().is_some();
+    let jobs=cx.default_global::<Downloads>().jobs.clone();
+    let result=(||->anyhow::Result<crate::wetube_scheduler::RetryPlan>{
+        use crate::wetube_scheduler::{RetryCandidate,RetryState,plan_interrupted};
+        let mut list=jobs.lock();
+        let plan=plan_interrupted(&list.iter().map(|j|RetryCandidate{
+            id:j.id,video:&j.video.id,format:&j.format,
+            state:match &j.status{
+                JobStatus::Queued|JobStatus::Running=>RetryState::Active,
+                JobStatus::Failed(e) if e==INTERRUPTED=>RetryState::Interrupted,
+                _=>RetryState::Other,
+            },eligible:matches!(&j.status,JobStatus::Failed(e) if e==INTERRUPTED)&&!j.directory.is_empty()&&std::path::Path::new(&j.directory).is_dir()
+                &&(j.format=="audio"||j.format=="single"||(tools_ready&&FORMATS.iter().any(|(k,_)|*k==j.format.as_str()))),
+        }).collect::<Vec<_>>());
+        let selected:std::collections::HashSet<_>=plan.selected.iter().copied().collect();
+        let mut prepared=Vec::with_capacity(selected.len());
+        for (i,j) in list.iter().enumerate().filter(|(_,j)|selected.contains(&j.id)){
+            let mut j=j.clone();j.status=JobStatus::Queued;j.progress=0.;j.detail.clear();j.cancel=Arc::new(AtomicBool::new(false));
+            prepared.push((i,j));
+        }
+        let rows=prepared.iter().map(|(_,j)|Ok((j.durable_id.clone(),serde_json::to_string(&saved_job(j))?))).collect::<anyhow::Result<Vec<_>>>()?;
+        if !rows.is_empty(){store::update_download_rows(&rows)?;}
+        for (i,j) in prepared{list[i]=j;}
+        Ok(plan)
+    })();
+    match result{Ok(plan)=>{toast(cx,format!("Queued {} interrupted downloads; {} duplicates, {} unavailable folders/tools, {} over capacity skipped",plan.selected.len(),plan.duplicate,plan.invalid,plan.capacity));dispatch_ready(cx);ensure_ticking(cx);cx.refresh_windows();},Err(e)=>toast(cx,format!("Bulk retry not applied: {e}"))}
+}
+/// Cancel the waiting portion of the queue, without stopping active workers.
+/// Change memory only after the complete durable batch commits.
+pub fn cancel_waiting(cx:&mut App){
+    load_history(cx);
+    if history_blocked(cx){toast(cx,"Download journal is unreadable");return;}
+    let jobs=cx.default_global::<Downloads>().jobs.clone();
+    let result=(||->anyhow::Result<usize>{
+        let mut list=jobs.lock();let mut prepared=Vec::new();
+        for (i,j) in list.iter().enumerate().filter(|(_,j)|j.status==JobStatus::Queued){
+            let mut j=j.clone();j.status=JobStatus::Cancelled;j.cancel=Arc::new(AtomicBool::new(true));prepared.push((i,j));
+        }
+        let rows=prepared.iter().map(|(_,j)|Ok((j.durable_id.clone(),serde_json::to_string(&saved_job(j))?))).collect::<anyhow::Result<Vec<_>>>()?;
+        if !rows.is_empty(){store::update_download_rows(&rows)?;}
+        let count=prepared.len();for (i,j) in prepared{list[i]=j;}Ok(count)
+    })();
+    match result{Ok(n)=>toast(cx,format!("Cancelled {n} waiting downloads; active transfers continue")),Err(e)=>toast(cx,format!("Cancellation not applied: {e}"))}
+    cx.refresh_windows();
+}
 pub fn open_external(id: &str, cx: &mut App) {
     open_external_at(id, 0.0, cx)
 }
@@ -770,8 +820,10 @@ pub fn delete_file(id: u64, cx: &mut App) {
     });
     if let Some((dir,p)) = entry {
         if dir.is_empty() { toast(cx,"Legacy download has no pinned folder; remove the list entry or delete the file yourself."); return; }
-        if std::path::Path::new(&p).exists() && verify_output(std::path::Path::new(&dir),&p).is_err() {
-            toast(cx,"File no longer belongs to the original download folder"); return;
+        match std::fs::symlink_metadata(&p){
+            Ok(_)=>if crate::wetube_output::direct_file(std::path::Path::new(&dir),std::path::Path::new(&p)).is_err(){toast(cx,"File is no longer a regular direct child of the original download folder");return;},
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(e)=>{toast(cx,format!("Could not inspect file: {e}"));return;},
         }
         match std::fs::remove_file(&p) {
             Ok(()) => toast(cx, "Deleted from disk"),
@@ -785,26 +837,9 @@ pub fn delete_file(id: u64, cx: &mut App) {
     remove(id, cx);
 }
 
-/// The real file for a finished download. yt-dlp reports the merged name even
-/// when the merge didn't happen, and older entries may only hold the folder, so
-/// fall back to the largest media file in the folder tagged with the video id.
+/// Conservative legacy lookup: no symlinks, non-media files or ambiguous matches.
 pub fn resolve_output(path: &str, video_id: &str) -> Option<String> {
-    let p = std::path::Path::new(path);
-    if p.is_file() {
-        return Some(path.to_string());
-    }
-    let dir = if p.is_dir() { p.to_path_buf() } else { p.parent()?.to_path_buf() };
-    let tag = format!("[{video_id}]");
-    std::fs::read_dir(&dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            n.contains(&tag) && !n.ends_with(".part") && !n.ends_with(".ytdl") && !n.ends_with(".tmp")
-        })
-        .filter_map(|e| Some((e.metadata().ok()?.len(), e.path())))
-        .max_by_key(|(len, _)| *len)
-        .map(|(_, p)| p.to_string_lossy().into_owned())
+    crate::wetube_output::resolve_legacy(std::path::Path::new(path),video_id).ok().map(|p|p.to_string_lossy().into_owned())
 }
 
 /// Windows MoveFileExW with flags=0 refuses replacement, including on FAT/exFAT.
@@ -837,7 +872,7 @@ fn job_stage(dir:&std::path::Path,id:&str)->anyhow::Result<std::path::PathBuf> {
         Err(e)=>return Err(e.into()),
     }
     let meta=std::fs::symlink_metadata(&path)?;
-    anyhow::ensure!(meta.is_dir() && !meta.file_type().is_symlink(),"Unsafe staging directory");
+    anyhow::ensure!(meta.is_dir() && !crate::wetube_output::redirected(&meta),"Unsafe staging directory");
     let root=std::fs::canonicalize(dir)?;
     let resolved=std::fs::canonicalize(&path)?;
     anyhow::ensure!(resolved.parent()==Some(root.as_path()),"Staging directory outside pinned destination");
@@ -848,7 +883,7 @@ fn job_stage(dir:&std::path::Path,id:&str)->anyhow::Result<std::path::PathBuf> {
 fn verify_output(dir: &std::path::Path, path: &str) -> anyhow::Result<String> {
     let root = std::fs::canonicalize(dir)?;
     let link=std::fs::symlink_metadata(path)?;
-    anyhow::ensure!(link.is_file() && !link.file_type().is_symlink(),"Output is not a regular file");
+    anyhow::ensure!(link.is_file() && !crate::wetube_output::redirected(&link),"Output is not a regular file");
     let full = std::fs::canonicalize(path)?;
     anyhow::ensure!(full.starts_with(&root) && full != root, "Output is outside the download directory");
     let meta = std::fs::metadata(&full)?;
@@ -878,13 +913,13 @@ mod wetube_download_regression {
 
 /// Opens a downloaded file with the system's default player.
 pub fn open_file(path: &str, cx: &mut App) {
-    let Some(path) = std::path::Path::new(path).is_file().then(|| path.to_string()).or_else(|| {
+    let Some(path) = std::fs::symlink_metadata(path).ok().filter(|m|m.is_file()&&m.len()>0&&!crate::wetube_output::redirected(m)).map(|_|path.to_string()).or_else(|| {
         // find the id from the "[id]" in the file name
         let name = std::path::Path::new(path).file_name()?.to_string_lossy().into_owned();
         let id = name.rsplit_once('[')?.1.split_once(']')?.0.to_string();
         resolve_output(path, &id)
     }) else {
-        toast(cx, "File not found (moved or deleted)");
+        toast(cx, "File missing, redirected or ambiguous. Open the original download folder to select it.");
         return;
     };
     // the default app is launched off the UI thread; Explorer is the most

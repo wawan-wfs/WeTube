@@ -24,9 +24,10 @@ fn paths(root:&Path,i:&Intent,id:&str)->Result<(PathBuf,PathBuf)>{
     ensure!(!i.target.to_ascii_lowercase().starts_with(".wetube-"),"Reserved output filename");
     let src=if i.staged{
         let stage=root.join(format!(".wetube-job-{id}"));
-        if stage.exists(){
-            let meta=std::fs::symlink_metadata(&stage)?;
-            ensure!(meta.is_dir()&&!meta.file_type().is_symlink()&&std::fs::canonicalize(&stage)?==stage,"Unsafe publication stage");
+        match std::fs::symlink_metadata(&stage){
+            Ok(meta)=>ensure!(meta.is_dir()&&!crate::wetube_output::redirected(&meta)&&std::fs::canonicalize(&stage)?==stage,"Unsafe publication stage"),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(e.into()),
         }
         stage.join(&i.source)
     }else{
@@ -39,7 +40,7 @@ fn paths(root:&Path,i:&Intent,id:&str)->Result<(PathBuf,PathBuf)>{
 }
 fn fingerprint(root:&Path,path:&Path,cancel:&AtomicBool)->Result<(u64,String)>{
     let meta=std::fs::symlink_metadata(path)?;
-    ensure!(meta.is_file()&&!meta.file_type().is_symlink()&&std::fs::canonicalize(path)?.starts_with(root),"Unsafe output file");
+    ensure!(meta.is_file()&&!crate::wetube_output::redirected(&meta)&&std::fs::canonicalize(path)?.starts_with(root),"Unsafe output file");
     let mut options=std::fs::OpenOptions::new();options.read(true);
     #[cfg(windows)] {use std::os::windows::fs::OpenOptionsExt;options.share_mode(1);}
     let mut file=options.open(path)?;
@@ -84,6 +85,7 @@ pub fn recover(job:&Job,dir:&Path,cancel:&AtomicBool)->Result<Option<String>>{
 }
 pub fn publish(job:&Job,dir:&Path,source:&Path,target:&Path,cancel:&AtomicBool)->Result<String>{
     let root=std::fs::canonicalize(dir)?;
+    ensure!(!crate::wetube_output::redirected(&std::fs::symlink_metadata(source)?),"Unsafe publication source");
     let source=std::fs::canonicalize(source)?;
     ensure!(source.starts_with(&root),"Publication outside destination");
     let staged=source.parent()!=Some(root.as_path());

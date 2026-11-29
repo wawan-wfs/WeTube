@@ -91,6 +91,24 @@ pub fn update_row(c:&mut Connection,id:&str,payload:&str,done:bool)->Result<()>{
     if done{tx.execute(SQL_CLEAR_TERMINAL,params![format!("wetube_publish_{id}"),format!("wetube_resume_{id}")])?;}
     tx.commit()?;Ok(())
 }
+/// Atomic bulk state transition for explicit queue actions. Validate all rows,
+/// take one aggregate snapshot, and leave recovery metadata intact. Running
+/// workers' rows are untouched. The caller holds the live job-list lock.
+pub fn update_rows(c:&mut Connection,rows:&[(String,String)])->Result<()> {
+    ensure!(rows.len()<=500,"Too many bulk download transitions");
+    let mut seen=std::collections::HashSet::new();
+    for (id,payload) in rows {validate(id,payload)?;ensure!(seen.insert(id),"Duplicate download identity");}
+    let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    ensure!(marked(&tx)?,"Download journal migration not committed");
+    let(n,mut b,mut m)=stats(&tx)?;
+    for (id,payload) in rows {
+        let old:i64=tx.query_row("SELECT length(CAST(json AS BLOB)) FROM wetube_download_jobs WHERE job_id=?1",[id],|r|r.get(0))?;
+        b=b-old+payload.len() as i64;m=m.max(payload.len() as i64);
+    }
+    bounded(n,b,m)?;
+    for (id,payload) in rows {ensure!(tx.execute(SQL_UPDATE,params![id,payload])?==1,"Download job not found in journal");}
+    tx.commit()?;Ok(())
+}
 /// Remove selected identities and their recovery metadata atomically. Missing
 /// rows reject the entire operation; other workers' rows are never rewritten.
 pub fn remove_rows(c:&mut Connection,ids:&[String])->Result<()> {
@@ -190,6 +208,27 @@ mod download_row_tests{
         assert_eq!(c.query_row("SELECT COUNT(*) FROM kv WHERE key=?1",[format!("wetube_resume_{b}")],|r|r.get::<_,i64>(0)).unwrap(),1);
         remove_rows(&mut c,&[b]).unwrap();
         assert_eq!(read_rows(&c).unwrap().unwrap(),vec![(d,"new".into())]);
+    }
+    #[test]
+    fn bulk_transition_is_atomic_and_retains_recovery(){
+        let mut c=db();let a="a".repeat(32);let b="b".repeat(32);let missing="c".repeat(32);
+        write_rows(&mut c,&[(a.clone(),"one".into()),(b.clone(),"two".into())]).unwrap();
+        c.execute("INSERT INTO kv VALUES(?1,'intent')",[format!("wetube_resume_{a}")]).unwrap();
+        assert!(update_rows(&mut c,&[(a.clone(),"changed".into()),(missing,"bad".into())]).is_err());
+        assert!(update_rows(&mut c,&[(a.clone(),"changed".into()),(a.clone(),"duplicate".into())]).is_err());
+        assert_eq!(read_rows(&c).unwrap().unwrap(),vec![(a.clone(),"one".into()),(b.clone(),"two".into())]);
+        update_rows(&mut c,&[(a.clone(),"queued".into()),(b.clone(),"cancelled".into())]).unwrap();
+        assert_eq!(read_rows(&c).unwrap().unwrap(),vec![(a.clone(),"queued".into()),(b,"cancelled".into())]);
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM kv WHERE key=?1",[format!("wetube_resume_{a}")],|r|r.get::<_,i64>(0)).unwrap(),1);
+    }
+    #[test]
+    fn bulk_transition_five_hundred_with_large_history(){
+        let mut c=db();let original:Vec<_>=(0..10_000).map(|i|(format!("{i:032x}"),"old".to_string())).collect();
+        write_rows(&mut c,&original).unwrap();
+        let changed:Vec<_>=original.iter().take(500).map(|(id,_)|(id.clone(),"new state".into())).collect();
+        update_rows(&mut c,&changed).unwrap();
+        let rows=read_rows(&c).unwrap().unwrap();assert_eq!(&rows[..500],changed.as_slice());assert_eq!(&rows[500..],&original[500..]);
+        let too_many:Vec<_>=original.iter().take(501).cloned().collect();assert!(update_rows(&mut c,&too_many).is_err());
     }
     #[test]
     fn future_marker_is_fail_closed(){

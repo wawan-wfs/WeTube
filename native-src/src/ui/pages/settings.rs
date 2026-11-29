@@ -591,8 +591,8 @@ impl SettingsPage {
                         pill("web-out", Some("unlink"), "Disconnect", cx).on_click(|_, _, cx| crate::ui::app::disconnect_web(cx)),
                     ),
                     None => (
-                        "Account history sync is unavailable in this native build".to_string(),
-                        pill("web-in", Some("history"), "Unavailable", cx).on_click(|_, _, cx| crate::ui::toast(cx, "Account sync is not supported")),
+                        "Native history stays on this device. Import your own Takeout backup under Import / export; live account sync is not supported.".to_string(),
+                        pill("web-in", Some("history"), "Local history", cx).on_click(|_, window, cx| crate::ui::app::navigate(crate::ui::app::Route::History,window,cx)),
                     ),
                 };
                 row("YouTube watch history", &desc, ctl, cx)
@@ -1110,6 +1110,7 @@ impl SettingsPage {
                         }),
                         cx,
                     ))
+                    .child(row("Import video links", "UTF-8 text file, one public video URL or ID per line; up to 5,000 distinct videos, no account or network required", pill("imp-links",Some("upload"),"Choose text file…",cx).on_click(|_,_,cx|crate::ui::pages::library::import_links(cx)),cx))
                     .child(row("Imported queue", "Open the migrated playlist and choose Play all to load the native queue", pill("wetube-imported-queue", Some("list"), "Open", cx).on_click(|_, window, cx| {
                         if let Some(id) = store::wetube_imported_queue() { crate::ui::app::navigate(crate::ui::app::Route::LocalPlaylist(id), window, cx); }
                         else { toast(cx, "No imported queue"); }

@@ -255,8 +255,9 @@ impl Render for PlaylistPage {
                         crate::downloads::start_many(vids, cx);
                     })))
                     .child(icon_button("pl-share", "share-2", cx).bg(p.chip).on_click(cx.listener(|this, _, _, cx| {
-                        if let Source::Remote(id) = &this.source {
-                            copy_to_clipboard(format!("https://www.youtube.com/playlist?list={id}"), cx);
+                        match &this.source {
+                            Source::Remote(id)=>copy_to_clipboard(format!("https://www.youtube.com/playlist?list={id}"),cx),
+                            Source::Local(id)=>match store::playlist_link_list(*id){Ok(links)=>copy_to_clipboard(links,cx),Err(e)=>toast(cx,format!("Copy links failed: {e}"))},
                         }
                     })))
                     .when_some(remote_info, |d, info| {
@@ -297,6 +298,21 @@ impl Render for PlaylistPage {
                     )
                     .child(pill("pl-shuffle", Some("shuffle"), "Shuffle", cx).flex_1().justify_center().on_click(cx.listener(|this, _, window, cx| this.play(true, 0, window, cx)))),
             )
+            .when_some(local_id,|d,id|d.child(pill("pl-import-links",Some("upload"),"Append video links",cx).on_click(cx.listener(move|_,_,_,cx|{
+                let rx=cx.prompt_for_paths(PathPromptOptions{files:true,directories:false,multiple:false,prompt:Some("Append video links".into())});
+                cx.spawn(async move|this,cx|{
+                    if let Ok(Ok(Some(paths)))=rx.await{if let Some(path)=paths.into_iter().next(){
+                        let result=blocking(move||store::import_link_collection(&path,Some(id))).await;
+                        let _=this.update(cx,|this,cx|{match result{Ok(r)=>{this.reload_local();toast(cx,format!("Added {} videos; {} duplicates skipped",r.added,r.duplicates));},Err(e)=>toast(cx,format!("Import failed: {e}"))}cx.notify();});
+                    }}
+                }).detach();
+            }))))
+            .when_some(local_id,|d,id|d.child(div().flex().flex_wrap().gap_2()
+                .child(pill("pl-copy-links",Some("copy"),"Copy all links",cx).on_click(move|_,_,cx|match store::playlist_link_list(id){Ok(links)=>copy_to_clipboard(links,cx),Err(e)=>toast(cx,format!("Copy links failed: {e}"))}))
+                .child(pill("pl-duplicate",Some("copy"),"Duplicate playlist",cx).on_click(move|_,_,cx|{
+                    cx.spawn(async move|cx|{let result=blocking(move||store::duplicate_local_playlist(id)).await;
+                        let _=cx.update(|cx|{match result{Ok(r)=>toast(cx,format!("Duplicated {} videos to a new local playlist",r.added)),Err(e)=>toast(cx,format!("Duplicate failed: {e}"))}cx.refresh_windows();});}).detach();
+                }))))
             .when_some(self.description.clone().filter(|d| !d.is_empty()), |d, desc| d.child(div().text_xs().text_color(p.text2).child(desc)));
 
         let list: AnyElement = match &self.videos {

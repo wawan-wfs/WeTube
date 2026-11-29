@@ -5,6 +5,17 @@ use crate::ui::widgets::*;
 use crate::ui::*;
 use gpui_kit::component::input::{Input, InputState};
 
+/// A user-selected text file is imported offline into a local collection.
+pub fn import_links(cx:&mut App){
+    let rx=cx.prompt_for_paths(PathPromptOptions{files:true,directories:false,multiple:false,prompt:Some("Import video links".into())});
+    cx.spawn(async move|cx|{
+        if let Ok(Ok(Some(paths)))=rx.await{if let Some(path)=paths.into_iter().next(){
+            let result=blocking(move||store::import_link_collection(&path,None)).await;
+            let _=cx.update(|cx|{match result{Ok(r)=>toast(cx,format!("Created playlist: {} videos, {} duplicates skipped",r.added,r.duplicates)),Err(e)=>toast(cx,format!("Import failed: {e}"))}cx.refresh_windows();});
+        }}
+    }).detach();
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum HistTab {
     Account,
@@ -450,6 +461,7 @@ impl Render for LibraryPage {
                             .child(div().text_xs().text_color(p.text2).child("Saved entries on this device"))))
                     .child(div().flex().flex_wrap().gap_2()
                         .child(pill("lib-go-history", Some("history"), "Watch history", cx).on_click(|_, window, cx| navigate(Route::History, window, cx)))
+                        .child(pill("lib-import-links",Some("upload"),"Import video links",cx).on_click(|_,_,cx|import_links(cx)))
                         .child(pill("lib-new-playlist", Some("plus"), "New playlist", cx).on_click(|_, window, cx| {
                             prompt_text("New playlist", "Playlist name", window, cx, |name, _, cx| { store::playlist_create(&name); cx.refresh_windows(); });
                         })))

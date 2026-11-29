@@ -996,6 +996,15 @@ pub fn playlist_delete(id: i64) {
     };
 }
 
+/// Import only an explicitly chosen text file; validate before locking SQLite.
+pub fn import_link_collection(path:&std::path::Path,target:Option<i64>)->Result<crate::wetube_collection_io::Added>{
+    let batch=crate::wetube_collection_io::read_file(path)?;
+    let mut c=db().lock();let now=crate::api::json::now();
+    match target{Some(id)=>crate::wetube_collection_io::append(&mut c,id,&batch,now),None=>crate::wetube_collection_io::create(&mut c,&crate::wetube_collection_io::file_title(path),&batch,now)}
+}
+pub fn playlist_link_list(id:i64)->Result<String>{crate::wetube_collection_io::links(&db().lock(),id)}
+pub fn duplicate_local_playlist(id:i64)->Result<crate::wetube_collection_io::Added>{crate::wetube_collection_io::duplicate(&mut db().lock(),id,crate::api::json::now())}
+
 pub fn playlist_items(id: i64) -> Vec<VideoItem> {
     let conn = db().lock();
     let mut st = conn
